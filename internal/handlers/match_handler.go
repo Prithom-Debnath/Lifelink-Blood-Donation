@@ -167,6 +167,10 @@ func (h *MatchHandler) FindMatches(c *gin.Context) {
 		})
 	}
 
+	for i := range matches {
+		matches[i].OwnerUserID = ""
+		matches[i].DonationHistory = nil
+	}
 	c.JSON(http.StatusOK, matches)
 }
 

@@ -56,18 +56,21 @@ func SetupRouter(
 				auth.POST("/register", authHandler.Register)
 				auth.POST("/login", authHandler.Login)
 				auth.GET("/me", middleware.AuthMiddleware(cfg.JWTSecret), authHandler.GetMe)
+				auth.PUT("/me", middleware.AuthMiddleware(cfg.JWTSecret), authHandler.UpdateMe)
 			}
 		}
 
 		// Register donor endpoints if a repository is provided
 		if donorRepo != nil {
-			donorHandler := handlers.NewDonorHandler(donorRepo)
+			donorHandler := handlers.NewDonorHandler(donorRepo, userRepo)
 			api.POST("/donors", authRequired, donorHandler.CreateDonor)
 			api.GET("/donors", donorHandler.ListDonors)
+			api.GET("/donors/mine", authRequired, donorHandler.ListMyDonors)
+			api.PUT("/donors/mine", authRequired, donorHandler.SetMyDonorAvailability)
 			api.GET("/donors/:id", donorHandler.GetDonorByID)
-			api.PUT("/donors/:id", donorHandler.UpdateDonor)
+			api.PUT("/donors/:id", authRequired, donorHandler.UpdateDonor)
 			api.POST("/donors/:id/donations", authRequired, donorHandler.RecordDonation)
-			api.DELETE("/donors/:id", donorHandler.DeleteDonor)
+			api.DELETE("/donors/:id", authRequired, donorHandler.DeleteDonor)
 
 			// Register donor matching endpoint
 			matchHandler := handlers.NewMatchHandler(donorRepo)
@@ -86,6 +89,7 @@ func SetupRouter(
 			requestHandler := handlers.NewBloodRequestHandler(requestRepo, donorRepo, emailNotifier)
 			api.POST("/requests", authRequired, requestHandler.CreateBloodRequest)
 			api.GET("/requests", requestHandler.ListBloodRequests)
+			api.GET("/requests/mine", authRequired, requestHandler.ListMyBloodRequests)
 			api.GET("/requests/:id", requestHandler.GetBloodRequestByID)
 			api.PUT("/requests/:id", authRequired, requestHandler.UpdateBloodRequest)
 			api.PATCH("/requests/:id/status", authRequired, requestHandler.UpdateBloodRequestStatus)

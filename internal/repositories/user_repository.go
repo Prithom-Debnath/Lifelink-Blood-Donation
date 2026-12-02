@@ -29,6 +29,7 @@ type UserRepository interface {
 	Create(ctx context.Context, user *models.User) error
 	FindByEmail(ctx context.Context, email string) (*models.User, error)
 	FindByID(ctx context.Context, id string) (*models.User, error)
+	UpdateAccountDetails(ctx context.Context, id string, details *models.UpdateAccountDetailsRequest) error
 }
 
 // MongoUserRepository implements UserRepository using MongoDB.
@@ -66,6 +67,9 @@ func (r *MongoUserRepository) Create(ctx context.Context, user *models.User) err
 
 	user.Email = normalizedEmail
 	user.Name = strings.TrimSpace(user.Name)
+	user.Phone = strings.TrimSpace(user.Phone)
+	user.BloodGroup = strings.TrimSpace(user.BloodGroup)
+	user.City = strings.TrimSpace(user.City)
 
 	now := time.Now().UTC()
 	if user.CreatedAt.IsZero() {
@@ -98,6 +102,35 @@ func (r *MongoUserRepository) FindByEmail(ctx context.Context, email string) (*m
 	}
 
 	return &user, nil
+}
+
+// UpdateAccountDetails modifies the signed-in user's phone, blood group, and location.
+func (r *MongoUserRepository) UpdateAccountDetails(ctx context.Context, id string, details *models.UpdateAccountDetailsRequest) error {
+	objID, err := bson.ObjectIDFromHex(id)
+	if err != nil {
+		return ErrInvalidUserID
+	}
+	fields := bson.M{"updated_at": time.Now().UTC()}
+	if phone := strings.TrimSpace(details.Phone); phone != "" {
+		fields["phone"] = phone
+	}
+	if details.BloodGroup != "" {
+		fields["blood_group"] = details.BloodGroup
+	}
+	if city := strings.TrimSpace(details.City); city != "" {
+		fields["city"] = city
+	}
+	if details.ProfileImage != "" {
+		fields["profile_image"] = details.ProfileImage
+	}
+	result, err := r.collection.UpdateOne(ctx, bson.M{"_id": objID}, bson.M{"$set": fields})
+	if err != nil {
+		return fmt.Errorf("failed to update account details: %w", err)
+	}
+	if result.MatchedCount == 0 {
+		return ErrUserNotFound
+	}
+	return nil
 }
 
 // FindByID retrieves a user record by their hex ObjectID.

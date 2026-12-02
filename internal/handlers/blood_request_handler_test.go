@@ -130,10 +130,50 @@ func (m *mockBloodRequestRepo) UpdateStatus(ctx context.Context, id, status stri
 	return nil
 }
 
+func (m *mockBloodRequestRepo) UpdateOwned(ctx context.Context, id, ownerUserID string, req *models.BloodRequest) error {
+	existing, err := m.FindByID(ctx, id)
+	if err != nil {
+		return err
+	}
+	if existing.OwnerUserID != ownerUserID {
+		return repositories.ErrBloodRequestForbidden
+	}
+	return m.Update(ctx, id, req)
+}
+
+func (m *mockBloodRequestRepo) UpdateStatusOwned(ctx context.Context, id, ownerUserID, status string) error {
+	existing, err := m.FindByID(ctx, id)
+	if err != nil {
+		return err
+	}
+	if existing.OwnerUserID != ownerUserID {
+		return repositories.ErrBloodRequestForbidden
+	}
+	return m.UpdateStatus(ctx, id, status)
+}
+
+func (m *mockBloodRequestRepo) DeleteOwned(ctx context.Context, id, ownerUserID string) error {
+	existing, err := m.FindByID(ctx, id)
+	if err != nil {
+		return err
+	}
+	if existing.OwnerUserID != ownerUserID {
+		return repositories.ErrBloodRequestForbidden
+	}
+	if existing.Status != models.StatusOpen && existing.Status != models.StatusFulfilled {
+		return repositories.ErrBloodRequestNotDeletable
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.requests, id)
+	return nil
+}
+
 func setupTestRouterWithRequestRepo(repo repositories.BloodRequestRepository) http.Handler {
 	cfg := &config.Config{
-		Port:   "8080",
-		AppEnv: "test",
+		Port:      "8080",
+		AppEnv:    "test",
+		JWTSecret: testJWTSecret,
 	}
 	return routes.SetupRouter(cfg, nil, repo, nil)
 }
@@ -143,6 +183,7 @@ func TestBloodRequestEndpoints_CreateSuccess(t *testing.T) {
 	router := setupTestRouterWithRequestRepo(repo)
 
 	payload := []byte(`{
+		"owner_user_id": "60d5ec49f1b24b2b8c8e5678",
 		"patient_name": "Rahim Uddin",
 		"blood_group": "B+",
 		"hospital": "Dhaka Medical College Hospital",
@@ -152,6 +193,7 @@ func TestBloodRequestEndpoints_CreateSuccess(t *testing.T) {
 
 	req, _ := http.NewRequest(http.MethodPost, "/api/requests", bytes.NewBuffer(payload))
 	req.Header.Set("Content-Type", "application/json")
+	setTestAuthorization(t, req)
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 
@@ -182,6 +224,9 @@ func TestBloodRequestEndpoints_CreateSuccess(t *testing.T) {
 	if created.ContactPhone != "+8801711223344" {
 		t.Errorf("Expected contact_phone '+8801711223344', got '%s'", created.ContactPhone)
 	}
+	if created.OwnerUserID != testUserID {
+		t.Errorf("Expected authenticated account %s to own request, got %s", testUserID, created.OwnerUserID)
+	}
 	if created.Status != models.StatusOpen {
 		t.Errorf("Expected status '%s', got '%s'", models.StatusOpen, created.Status)
 	}
@@ -204,6 +249,7 @@ func TestBloodRequestEndpoints_CreateCamelCase(t *testing.T) {
 
 	req, _ := http.NewRequest(http.MethodPost, "/api/requests", bytes.NewBuffer(payload))
 	req.Header.Set("Content-Type", "application/json")
+	setTestAuthorization(t, req)
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 
@@ -227,6 +273,7 @@ func TestBloodRequestEndpoints_CreateInvalidJSON(t *testing.T) {
 
 	req, _ := http.NewRequest(http.MethodPost, "/api/requests", bytes.NewBufferString("{invalid-json"))
 	req.Header.Set("Content-Type", "application/json")
+	setTestAuthorization(t, req)
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 
@@ -255,6 +302,7 @@ func TestBloodRequestEndpoints_CreateDatabaseError(t *testing.T) {
 
 	req, _ := http.NewRequest(http.MethodPost, "/api/requests", bytes.NewBuffer(payload))
 	req.Header.Set("Content-Type", "application/json")
+	setTestAuthorization(t, req)
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 
@@ -315,6 +363,50 @@ func TestBloodRequestEndpoints_ListPopulated(t *testing.T) {
 
 	if len(requests) != 2 {
 		t.Errorf("Expected 2 requests, got %d", len(requests))
+	}
+}
+
+func TestPersonalBloodRequestsAreOwnerScoped(t *testing.T) {
+	repo := newMockBloodRequestRepo()
+	owned := &models.BloodRequest{
+		OwnerUserID: testUserID, PatientName: "My Patient", BloodGroup: "A+", Hospital: "City Hospital",
+		City: "Dhaka", ContactPhone: "+8801700000001",
+	}
+	other := &models.BloodRequest{
+		OwnerUserID: "60d5ec49f1b24b2b8c8e5678", PatientName: "Rahim Uddin", BloodGroup: "B+", Hospital: "Medical College",
+		City: "Dhaka", ContactPhone: "+8801700000002",
+	}
+	if err := repo.Create(context.Background(), owned); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.Create(context.Background(), other); err != nil {
+		t.Fatal(err)
+	}
+	router := setupTestRouterWithRequestRepo(repo)
+
+	mineReq := httptest.NewRequest(http.MethodGet, "/api/requests/mine", nil)
+	setTestAuthorization(t, mineReq)
+	mineW := httptest.NewRecorder()
+	router.ServeHTTP(mineW, mineReq)
+	if mineW.Code != http.StatusOK {
+		t.Fatalf("Expected status 200 for owner list, got %d. Body: %s", mineW.Code, mineW.Body.String())
+	}
+	var mine []models.BloodRequest
+	if err := json.Unmarshal(mineW.Body.Bytes(), &mine); err != nil {
+		t.Fatalf("Failed to decode owner requests: %v", err)
+	}
+	if len(mine) != 1 || mine[0].ID != owned.ID || mine[0].OwnerUserID != testUserID {
+		t.Fatalf("Owner list included an unrelated request or missed its own: %+v", mine)
+	}
+
+	updatePayload := []byte("{\"patient_name\":\"Changed Rahim\",\"blood_group\":\"B+\",\"hospital\":\"Medical College\",\"city\":\"Dhaka\",\"contact_phone\":\"+8801700000002\"}")
+	updateReq := httptest.NewRequest(http.MethodPut, "/api/requests/"+other.ID.Hex(), bytes.NewBuffer(updatePayload))
+	updateReq.Header.Set("Content-Type", "application/json")
+	setTestAuthorization(t, updateReq)
+	updateW := httptest.NewRecorder()
+	router.ServeHTTP(updateW, updateReq)
+	if updateW.Code != http.StatusForbidden {
+		t.Errorf("Expected another account's request update to return 403, got %d. Body: %s", updateW.Code, updateW.Body.String())
 	}
 }
 
@@ -423,6 +515,7 @@ func TestBloodRequestEndpoints_Validation(t *testing.T) {
 	testValidation := func(t *testing.T, payload string, expectedError string) {
 		req, _ := http.NewRequest(http.MethodPost, "/api/requests", bytes.NewBufferString(payload))
 		req.Header.Set("Content-Type", "application/json")
+		setTestAuthorization(t, req)
 		w := httptest.NewRecorder()
 		router.ServeHTTP(w, req)
 
@@ -503,7 +596,17 @@ func TestBloodRequestEndpoints_Validation(t *testing.T) {
 		"status": "pending"
 	}`, "invalid status: must be one of open or fulfilled")
 
-	// 8. Valid status should succeed (201 Created)
+	// 8. A new request cannot be created already fulfilled
+	testValidation(t, `{
+		"patient_name": "Rahim",
+		"blood_group": "O+",
+		"hospital": "Square Hospital",
+		"city": "Dhaka",
+		"contact_phone": "+8801700112233",
+		"status": "fulfilled"
+	}`, "new blood requests must start as open")
+
+	// 9. Valid status should succeed (201 Created)
 	validReq, _ := http.NewRequest(http.MethodPost, "/api/requests", bytes.NewBufferString(`{
 		"patient_name": "Rahim",
 		"blood_group": "O+",
@@ -513,6 +616,7 @@ func TestBloodRequestEndpoints_Validation(t *testing.T) {
 		"status": "open"
 	}`))
 	validReq.Header.Set("Content-Type", "application/json")
+	setTestAuthorization(t, validReq)
 	wValid := httptest.NewRecorder()
 	router.ServeHTTP(wValid, validReq)
 
@@ -538,6 +642,7 @@ func TestBloodRequestEndpoints_UrgencyAndCoordinates(t *testing.T) {
 	}`
 	req, _ := http.NewRequest(http.MethodPost, "/api/requests", bytes.NewBufferString(payload))
 	req.Header.Set("Content-Type", "application/json")
+	setTestAuthorization(t, req)
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 

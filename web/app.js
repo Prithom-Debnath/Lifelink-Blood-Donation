@@ -11,6 +11,8 @@
 
 const TOKEN_KEY = 'lifelink_jwt_token';
 let currentUser = null;
+let donorRecords = [];
+let requestRecords = [];
 let currentAppRoute = 'find-donors';
 let currentAppPage = 'find-donors';
 
@@ -37,6 +39,22 @@ function showFeedback(elementId, message, isError) {
   setTimeout(() => {
     el.style.display = 'none';
   }, 6000);
+}
+
+async function readAPIResponse(response, fallbackMessage) {
+  const contentType = response.headers.get('content-type') || '';
+  if (!contentType.toLowerCase().includes('application/json')) {
+    await response.text();
+    if (response.status === 404) {
+      throw new Error('The running server is missing this updated route. Stop it with Ctrl+C, restart it with your usual command, then refresh the page with Ctrl+F5.');
+    }
+    throw new Error(fallbackMessage + ' The server returned HTTP ' + response.status + ' without JSON.');
+  }
+  try {
+    return await response.json();
+  } catch {
+    throw new Error(fallbackMessage + ' The server returned an unreadable response.');
+  }
 }
 
 // Helper: JWT token retrieval, storage, and removal
@@ -78,6 +96,7 @@ function updateAppPageFromHash() {
   const pageChanged = selectedLink.dataset.targetPage !== currentAppPage;
   currentAppRoute = selectedLink.dataset.pageRoute;
   currentAppPage = selectedLink.dataset.targetPage;
+  if (currentAppRoute === 'register-donor') updateDonorRegistrationAccess();
 
   document.querySelectorAll('main [data-page-view]').forEach((view) => {
     const shouldShow = view.dataset.pageView === currentAppPage;
@@ -158,15 +177,129 @@ function updateAccountNavigation(isAuthenticated) {
   }
 }
 
+function setProfileImagePreview(imageId, emptyId, imageData) {
+  const image = document.getElementById(imageId);
+  const empty = document.getElementById(emptyId);
+  if (!image || !empty) return;
+  if (imageData) {
+    image.src = imageData;
+    image.hidden = false;
+    empty.hidden = true;
+  } else {
+    image.removeAttribute('src');
+    image.hidden = true;
+    empty.hidden = false;
+  }
+}
+
+function renderAccountAvatar(container, imageData, fallback) {
+  if (!container) return;
+  container.replaceChildren();
+  if (imageData) {
+    const image = document.createElement('img');
+    image.src = imageData;
+    image.alt = 'Profile picture';
+    container.appendChild(image);
+    return;
+  }
+  container.textContent = fallback;
+}
+
+function readProfileImage(file) {
+  if (!file) return Promise.resolve('');
+  if (!['image/jpeg', 'image/png'].includes(file.type)) {
+    return Promise.reject(new Error('Choose a JPEG or PNG picture.'));
+  }
+  if (file.size > 10 * 1024 * 1024) {
+    return Promise.reject(new Error('Choose a picture smaller than 10 MB.'));
+  }
+
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Could not read that picture.'));
+    reader.onload = () => {
+      const image = new Image();
+      image.onerror = () => reject(new Error('That picture could not be opened.'));
+      image.onload = () => {
+        const maxDimension = 384;
+        const scale = Math.min(1, maxDimension / Math.max(image.naturalWidth, image.naturalHeight));
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
+        canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
+        const context = canvas.getContext('2d');
+        if (!context) {
+          reject(new Error('Could not prepare that picture.'));
+          return;
+        }
+        context.drawImage(image, 0, 0, canvas.width, canvas.height);
+        let quality = 0.82;
+        let result = canvas.toDataURL('image/jpeg', quality);
+        while (result.length > 700000 && quality > 0.5) {
+          quality -= 0.1;
+          result = canvas.toDataURL('image/jpeg', quality);
+        }
+        if (result.length > 700000) {
+          reject(new Error('That picture is too detailed. Choose a smaller image.'));
+          return;
+        }
+        resolve(result);
+      };
+      image.src = reader.result;
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+async function handleProfileImageSelection(inputId, previewId, emptyId, feedbackId) {
+  const input = document.getElementById(inputId);
+  const file = input && input.files && input.files[0];
+  if (!input || !file) return;
+  input.dataset.imageData = '';
+  if (inputId === 'account-profile-image') {
+    document.getElementById('save-profile-picture-btn').disabled = true;
+  }
+  try {
+    const imageData = await readProfileImage(file);
+    input.dataset.imageData = imageData;
+    setProfileImagePreview(previewId, emptyId, imageData);
+    if (inputId === 'account-profile-image') {
+      document.getElementById('save-profile-picture-btn').disabled = false;
+    }
+  } catch (error) {
+    input.value = '';
+    input.dataset.imageData = '';
+    setProfileImagePreview(
+      previewId,
+      emptyId,
+      inputId === 'account-profile-image' && currentUser ? (currentUser.profile_image || '') : ''
+    );
+    showFeedback(feedbackId, error.message, true);
+  }
+}
+
 function renderProfile(user) {
+  if (!currentUser || currentUser.id !== user.id) donorRecords = [];
   currentUser = user;
   updateAccountNavigation(true);
+  updateDonorRegistrationAccess();
   loadDonors();
   loadBloodRequests();
 
   document.getElementById('profile-name').textContent = user.name || 'User';
+  renderAccountAvatar(document.getElementById('profile-avatar'), user.profile_image, '👤');
+  setProfileImagePreview('account-profile-image-preview', 'account-profile-image-empty', user.profile_image || '');
+  const accountImageInput = document.getElementById('account-profile-image');
+  if (accountImageInput) {
+    accountImageInput.value = '';
+    accountImageInput.dataset.imageData = '';
+    document.getElementById('save-profile-picture-btn').disabled = true;
+  }
   document.getElementById('profile-email').textContent = user.email || '—';
   document.getElementById('profile-id').textContent = user.id || '—';
+  document.getElementById('account-blood-group').value = user.blood_group || '';
+  document.getElementById('account-phone').value = user.phone || '';
+  document.getElementById('account-city').value = user.city || '';
+  updateDonorRegistrationAccess();
 
   if (user.created_at) {
     const createdDate = new Date(user.created_at);
@@ -183,7 +316,18 @@ function renderProfile(user) {
 
   const statusEl = document.getElementById('header-user-status');
   if (statusEl) {
-    statusEl.innerHTML = `Signed in as&nbsp;<strong>${escapeHTML(user.name)}</strong>`;
+    statusEl.replaceChildren();
+    if (user.profile_image) {
+      const avatar = document.createElement('img');
+      avatar.className = 'auth-avatar';
+      avatar.src = user.profile_image;
+      avatar.alt = '';
+      statusEl.appendChild(avatar);
+    }
+    statusEl.appendChild(document.createTextNode('Signed in as '));
+    const name = document.createElement('strong');
+    name.textContent = user.name || 'User';
+    statusEl.appendChild(name);
     statusEl.hidden = false;
   }
 
@@ -208,7 +352,9 @@ function renderProfile(user) {
 function setLoggedOutState() {
   updateAccountNavigation(false);
   currentUser = null;
+  donorRecords = [];
   clearToken();
+  updateDonorRegistrationAccess();
   loadDonors();
   loadBloodRequests();
 
@@ -270,6 +416,9 @@ async function handleRegisterSubmit(e) {
 
   const name = document.getElementById('reg-name').value.trim();
   const email = document.getElementById('reg-email').value.trim();
+  const phone = document.getElementById('reg-phone').value.trim();
+  const blood_group = document.getElementById('reg-blood-group').value;
+  const city = document.getElementById('reg-city').value.trim();
   const password = document.getElementById('reg-password').value;
 
   if (password.length < 6) {
@@ -277,7 +426,20 @@ async function handleRegisterSubmit(e) {
     return;
   }
 
-  const payload = { name, email, password };
+  const imageInput = document.getElementById('reg-profile-image');
+  if (imageInput.files && imageInput.files[0] && !imageInput.dataset.imageData) {
+    try {
+      imageInput.dataset.imageData = await readProfileImage(imageInput.files[0]);
+      setProfileImagePreview('reg-profile-image-preview', 'reg-profile-image-empty', imageInput.dataset.imageData);
+    } catch (error) {
+      showFeedback('register-feedback', error.message, true);
+      return;
+    }
+  }
+  const payload = {
+    name, email, phone, blood_group, city, password,
+    profile_image: imageInput.dataset.imageData || '',
+  };
 
   try {
     const res = await fetch('/api/auth/register', {
@@ -295,12 +457,102 @@ async function handleRegisterSubmit(e) {
 
     setToken(data.token);
     document.getElementById('register-form').reset();
+    imageInput.dataset.imageData = '';
+    setProfileImagePreview('reg-profile-image-preview', 'reg-profile-image-empty', '');
     renderProfile(data.user);
     navigateToAppRoute('my-profile');
     showFeedback('profile-feedback', `Account created successfully! Welcome to LifeLink, ${data.user.name}.`, false);
   } catch (err) {
     showFeedback('register-feedback', `Network error: ${err.message}`, true);
   }
+}
+
+async function saveAccountProfile(payload, feedbackId, successMessage) {
+  let donorWasAvailable = donorRecords.some((donor) =>
+    donor.owner_user_id === currentUser.id && Boolean(donor.availability));
+  try {
+    const myDonorResponse = await fetch('/api/donors/mine', {
+      headers: { 'Authorization': 'Bearer ' + getToken() },
+    });
+    if (myDonorResponse.ok) {
+      const myDonors = await myDonorResponse.json();
+      donorWasAvailable = Array.isArray(myDonors) && myDonors.some((donor) => Boolean(donor.availability));
+    }
+  } catch {
+    // Keep the already-loaded donor status if the ownership lookup is temporarily unavailable.
+  }
+  try {
+    const res = await fetch('/api/auth/me', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + getToken() },
+      body: JSON.stringify(payload),
+    });
+    const data = await readAPIResponse(res, 'Could not save your account.');
+    if (!res.ok) throw new Error(data.error || 'Could not save your account.');
+
+    renderProfile(data);
+    if (donorWasAvailable) {
+      const syncResponse = await fetch('/api/donors/mine', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + getToken() },
+        body: JSON.stringify({ availability: true }),
+      });
+      const syncData = await readAPIResponse(syncResponse, 'Could not refresh your donor listing.');
+      if (!syncResponse.ok) throw new Error(syncData.error || 'Your account was saved, but the donor listing could not be refreshed.');
+    }
+    await loadDonors();
+    showFeedback(feedbackId, successMessage, false);
+    return true;
+  } catch (err) {
+    showFeedback(feedbackId, err.message || 'Could not save your account.', true);
+    return false;
+  }
+}
+
+async function handleAccountDetailsSubmit(e) {
+  e.preventDefault();
+  if (!currentUser || !getToken()) {
+    showFeedback('account-details-feedback', 'Sign in to update your account details.', true);
+    return;
+  }
+
+  await saveAccountProfile({
+    phone: document.getElementById('account-phone').value.trim(),
+    blood_group: document.getElementById('account-blood-group').value,
+    city: document.getElementById('account-city').value.trim(),
+    profile_image: currentUser.profile_image || '',
+  }, 'account-details-feedback', 'Account details saved.');
+}
+
+async function handleProfilePictureSave() {
+  if (!currentUser || !getToken()) {
+    showFeedback('profile-picture-feedback', 'Sign in to update your profile picture.', true);
+    return;
+  }
+
+  const input = document.getElementById('account-profile-image');
+  const saveButton = document.getElementById('save-profile-picture-btn');
+  let imageData = input.dataset.imageData || '';
+  if (!imageData && input.files && input.files[0]) {
+    try {
+      imageData = await readProfileImage(input.files[0]);
+      input.dataset.imageData = imageData;
+      setProfileImagePreview('account-profile-image-preview', 'account-profile-image-empty', imageData);
+    } catch (error) {
+      showFeedback('profile-picture-feedback', error.message, true);
+      return;
+    }
+  }
+  if (!imageData) {
+    showFeedback('profile-picture-feedback', 'Choose a picture first.', true);
+    return;
+  }
+
+  saveButton.disabled = true;
+  const saved = await saveAccountProfile({
+    profile_image: imageData,
+  }, 'profile-picture-feedback', 'Profile picture saved.');
+  if (!saved && input.dataset.imageData) saveButton.disabled = false;
 }
 
 async function handleLoginSubmit(e) {
@@ -349,46 +601,62 @@ function handleHeaderAuthClick() {
 // 3. VOLUNTEER DONOR LISTING & REGISTRATION
 // -------------------------------------------------------------
 
+function donorDirectoryIdentityMarkup(donor) {
+  const imageData = typeof donor.profile_image === 'string' &&
+    /^data:image\/(jpeg|png);base64,/.test(donor.profile_image)
+    ? donor.profile_image
+    : '';
+  const avatar = imageData
+    ? '<img class="donor-avatar" src="' + escapeHTML(imageData) + '" alt="">'
+    : '';
+  return '<span class="donor-directory-person">' + avatar +
+    '<strong>' + escapeHTML(donor.name) + '</strong></span>';
+}
+
 async function loadDonors() {
+  updateDonorRegistrationAccess();
   const tbody = document.getElementById('donors-tbody');
-  tbody.innerHTML = '<tr><td colspan="8" class="text-center text-muted">Loading donors...</td></tr>';
+  tbody.innerHTML = '<tr><td colspan="5" class="text-center text-muted">Loading donors...</td></tr>';
 
   try {
     const res = await fetch('/api/donors');
     if (!res.ok) {
       throw new Error(`Server returned HTTP ${res.status}`);
     }
-    const donors = await res.json();
+    const responseDonors = await res.json();
+    const allDonors = Array.isArray(responseDonors) ? responseDonors : [];
+    const publicDonors = allDonors.filter((donor) => Boolean(donor.availability));
+    let myDonors = [];
+    if (currentUser && getToken()) {
+      const myResponse = await fetch('/api/donors/mine', {
+        headers: { 'Authorization': 'Bearer ' + getToken() },
+      });
+      if (myResponse.ok) {
+        const ownRecords = await myResponse.json();
+        myDonors = Array.isArray(ownRecords) ? ownRecords : [];
+      } else if (myResponse.status === 400 || myResponse.status === 404 || myResponse.status === 405) {
+        // Older server processes may not have the owner-list route yet.
+        myDonors = allDonors.filter((donor) => donor.owner_user_id === currentUser.id);
+      } else {
+        throw new Error('Could not load your donor profile. Please sign in again and refresh the page.');
+      }
+    }
 
-    if (!Array.isArray(donors) || donors.length === 0) {
-      tbody.innerHTML = '<tr><td colspan="8" class="text-center text-muted">No volunteer donors registered yet.</td></tr>';
+    const donorMap = new Map(publicDonors.map((donor) => [donor.id, donor]));
+    myDonors.forEach((donor) => donorMap.set(donor.id, donor));
+    donorRecords = Array.from(donorMap.values());
+    renderMyDonorProfiles();
+    updateDonorRegistrationAccess();
+
+    if (publicDonors.length === 0) {
+      tbody.innerHTML = '<tr><td colspan="5" class="text-center text-muted">No donors are currently available. Manage your donor profile from My account or register as a donor.</td></tr>';
       return;
     }
 
-    tbody.innerHTML = donors.map(d => {
-      const history = Array.isArray(d.donation_history) ? [...d.donation_history] : [];
-      history.sort((a, b) => String(b.donation_date).localeCompare(String(a.donation_date)));
-      const historyHTML = history.length
-        ? history.map(record => {
-          const date = String(record.donation_date || '').slice(0, 10);
-          const location = record.location ? `<small class="text-muted">${escapeHTML(record.location)}</small>` : '';
-          return `<div class="donation-history-item">${escapeHTML(formatDateOnly(date))}${location}</div>`;
-        }).join('')
-        : '<span class="text-muted">No donations recorded</span>';
-
-      let reminderHTML = '<span class="text-muted">No reminder yet</span>';
-      if (history.length) {
-        const latestDate = String(history[0].donation_date || '').slice(0, 10);
-        const reminderDate = addDaysToDateOnly(latestDate, 120);
-        const today = getLocalDateOnly(new Date());
-        const dueClass = reminderDate <= today ? 'badge-reminder-due' : 'badge-reminder';
-        const dueText = reminderDate <= today ? 'Reminder date reached' : 'Reminder';
-        reminderHTML = `<span class="badge ${dueClass}">${dueText}</span><div>${escapeHTML(formatDateOnly(reminderDate))}</div>`;
-      }
-
+    tbody.innerHTML = publicDonors.map(d => {
       return `
         <tr>
-          <td><strong>${escapeHTML(d.name)}</strong></td>
+          <td>${donorDirectoryIdentityMarkup(d)}</td>
           <td><span class="badge badge-blood">${escapeHTML(d.blood_group)}</span></td>
           <td>
             ${escapeHTML(d.city)}
@@ -403,14 +671,140 @@ async function loadDonors() {
               ${d.availability ? 'Available' : 'Unavailable'}
             </span>
           </td>
-          <td>${historyHTML}</td>
-          <td>${reminderHTML}</td>
-          <td>${currentUser && d.owner_user_id === currentUser.id ? `<button type="button" class="btn btn-secondary btn-sm" data-donation-action="record" data-donor-id="${escapeHTML(d.id)}" data-donor-name="${escapeHTML(d.name)}">Record Donation</button>` : '<span class="text-muted">Owner only</span>'}</td>
         </tr>
       `;
     }).join('');
+    tbody.querySelectorAll('tr').forEach((row, index) => {
+      const donor = publicDonors[index];
+      row.dataset.donorGroup = donor.blood_group;
+      row.dataset.donorSearch = [donor.name, donor.blood_group, donor.city].join(' ').toLowerCase();
+    });
+    applyDonorDirectoryFilters();
   } catch (err) {
-    tbody.innerHTML = `<tr><td colspan="8" class="text-center text-muted">Failed to load donors: ${escapeHTML(err.message)}</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="5" class="text-center text-muted">Failed to load donors: ${escapeHTML(err.message)}</td></tr>`;
+  }
+}
+
+function renderMyDonorProfiles() {
+  const section = document.getElementById('my-donor-section');
+  const content = document.getElementById('my-donor-profile-content');
+  if (!section || !content) return;
+
+  const signedIn = Boolean(currentUser && getToken());
+  section.hidden = !signedIn;
+  if (!signedIn) {
+    content.innerHTML = '';
+    return;
+  }
+
+  const mine = donorRecords.filter((donor) => donor.owner_user_id === currentUser.id);
+  const submitted = mine.some((donor) => Boolean(donor.availability));
+  const imageData = currentUser.profile_image &&
+    /^data:image\/(jpeg|png);base64,/.test(currentUser.profile_image)
+    ? currentUser.profile_image
+    : '';
+  const identity = imageData
+    ? '<div class="my-donor-identity"><img class="donor-avatar" src="' + escapeHTML(imageData) + '" alt=""><strong>' + escapeHTML(currentUser.name) + '</strong></div>'
+    : '';
+  content.innerHTML = identity + (submitted
+    ? '<p>Your donor information is submitted and visible in the Donor Directory.</p>'
+    : '<p>Your donor information is not submitted to the Donor Directory.</p><a class="btn btn-secondary btn-sm" href="#register-donor">Go to Become a Donor</a>');
+}
+
+function applyDonorDirectoryFilters() {
+  const tbody = document.getElementById('donors-tbody');
+  const search = document.getElementById('donor-directory-search');
+  const bloodGroup = document.getElementById('donor-directory-blood-group');
+  if (!tbody || !search || !bloodGroup) return;
+
+  const query = search.value.trim().toLowerCase();
+  const selectedGroup = bloodGroup.value;
+  const rows = Array.from(tbody.querySelectorAll('tr[data-donor-group]'));
+  if (rows.length === 0) return;
+
+  let visibleCount = 0;
+  rows.forEach((row) => {
+    const matches = (!selectedGroup || row.dataset.donorGroup === selectedGroup) &&
+      (!query || row.dataset.donorSearch.includes(query));
+    row.hidden = !matches;
+    if (matches) visibleCount += 1;
+  });
+
+  let emptyRow = document.getElementById('donor-directory-filter-empty');
+  if (visibleCount === 0) {
+    if (!emptyRow) {
+      emptyRow = document.createElement('tr');
+      emptyRow.id = 'donor-directory-filter-empty';
+      emptyRow.innerHTML = '<td colspan="5" class="text-center text-muted">No available donors match these filters.</td>';
+      tbody.appendChild(emptyRow);
+    }
+  } else if (emptyRow) {
+    emptyRow.remove();
+  }
+}
+
+function renderMyBloodRequests(requests) {
+  const section = document.getElementById('my-request-section');
+  const list = document.getElementById('my-request-list');
+  if (!section || !list) return;
+
+  const signedIn = Boolean(currentUser && getToken());
+  section.hidden = !signedIn;
+  requestRecords = signedIn && Array.isArray(requests) ? requests.filter((request) => request.owner_user_id === currentUser.id) : [];
+  if (!signedIn) {
+    list.innerHTML = '';
+    return;
+  }
+  if (requestRecords.length === 0) {
+    list.innerHTML = '<div class="my-donor-empty"><p>You have not submitted a blood request from this account.</p><a class="btn btn-primary" href="#submit-request">Submit a blood request</a></div>';
+    return;
+  }
+
+  list.innerHTML = requestRecords.map((request) => {
+    const status = String(request.status || 'open').toLowerCase();
+    const urgency = String(request.urgency || 'normal').toLowerCase();
+    const actions = status === 'open'
+      ? '<button type="button" class="btn btn-secondary btn-sm" data-request-action="edit" data-request-id="' + escapeHTML(request.id) + '">Edit request</button>' +
+        '<button type="button" class="btn btn-success btn-sm" data-request-action="fulfill" data-request-id="' + escapeHTML(request.id) + '">Mark fulfilled</button>' +
+        '<button type="button" class="btn btn-danger btn-sm" data-request-action="delete" data-request-id="' + escapeHTML(request.id) + '">Delete request</button>'
+      : '<button type="button" class="btn btn-danger btn-sm" data-request-action="delete" data-request-id="' + escapeHTML(request.id) + '">Delete request</button>';
+    return '<article class="my-request-card">' +
+      '<div class="my-donor-card-header"><div><h4>' + escapeHTML(request.patient_name) + '</h4>' +
+      '<p><span class="badge badge-blood">' + escapeHTML(request.blood_group) + '</span> · ' + escapeHTML(request.hospital) + ' · ' + escapeHTML(request.city) + '</p></div>' +
+      '<div class="my-request-badges"><span class="badge badge-' + escapeHTML(urgency) + '">' + escapeHTML(urgency.toUpperCase()) + '</span> ' +
+      '<span class="badge ' + (status === 'fulfilled' ? 'badge-fulfilled' : 'badge-open') + '">' + escapeHTML(status) + '</span></div></div>' +
+      '<div class="my-donor-contact"><span>Contact: ' + escapeHTML(request.contact_phone) + '</span></div>' +
+      '<div class="donor-actions">' + actions + '</div></article>';
+  }).join('');
+}
+
+async function loadMyBloodRequests() {
+  if (!currentUser || !getToken()) {
+    renderMyBloodRequests([]);
+    return;
+  }
+  try {
+    const res = await fetch('/api/requests/mine', {
+      headers: { 'Authorization': 'Bearer ' + getToken() },
+    });
+    if (res.status === 400 || res.status === 404 || res.status === 405) {
+      // Older server processes may not have the owner-list route yet.
+      const allRes = await fetch('/api/requests');
+      const allRequests = await allRes.json();
+      if (!allRes.ok) throw new Error('Could not load your blood requests.');
+      const ownRequests = Array.isArray(allRequests)
+        ? allRequests.filter((request) => request.owner_user_id === currentUser.id)
+        : [];
+      renderMyBloodRequests(ownRequests);
+      return;
+    }
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Could not load your blood requests.');
+    renderMyBloodRequests(Array.isArray(data) ? data : []);
+  } catch (err) {
+    renderMyBloodRequests([]);
+    const list = document.getElementById('my-request-list');
+    if (list) list.innerHTML = '<p class="feedback-msg error">' + escapeHTML(err.message) + '</p>';
   }
 }
 
@@ -436,15 +830,164 @@ function formatDateOnly(dateText) {
   });
 }
 
+function updateDonorRegistrationAccess() {
+  const form = document.getElementById('donor-form');
+  const loginPrompt = document.getElementById('donor-login-required');
+  const description = document.getElementById('donor-section-desc');
+  const signedIn = Boolean(currentUser && getToken());
+  if (form) form.hidden = !signedIn;
+  if (loginPrompt) loginPrompt.hidden = signedIn;
+
+  const summary = {
+    name: document.getElementById('donor-summary-name'),
+    bloodGroup: document.getElementById('donor-summary-blood-group'),
+    email: document.getElementById('donor-summary-email'),
+    phone: document.getElementById('donor-summary-phone'),
+    city: document.getElementById('donor-summary-city'),
+  };
+  const readiness = document.getElementById('donor-availability');
+  const submitButton = document.getElementById('donor-submit-btn');
+  const unsubmitButton = document.getElementById('donor-unsubmit-btn');
+  const incomplete = document.getElementById('donor-profile-incomplete');
+  if (!signedIn) {
+    Object.values(summary).forEach((element) => { if (element) element.textContent = '—'; });
+    if (readiness) readiness.checked = false;
+    if (submitButton) submitButton.disabled = true;
+    if (unsubmitButton) unsubmitButton.disabled = true;
+    if (incomplete) incomplete.hidden = true;
+    if (description) description.textContent = 'Sign in to become a donor.';
+    return;
+  }
+
+  summary.name.textContent = currentUser.name || '—';
+  summary.bloodGroup.textContent = currentUser.blood_group || '—';
+  summary.email.textContent = currentUser.email || '—';
+  summary.phone.textContent = currentUser.phone || '—';
+  summary.city.textContent = currentUser.city || '—';
+
+  const ownProfile = donorRecords.find((donor) => donor.owner_user_id === currentUser.id);
+  const submitted = Boolean(ownProfile && ownProfile.availability);
+  const detailsComplete = Boolean(
+    currentUser.name && currentUser.email && currentUser.phone &&
+    currentUser.blood_group && currentUser.city
+  );
+  readiness.checked = submitted;
+  submitButton.disabled = !detailsComplete;
+  unsubmitButton.disabled = !submitted;
+  incomplete.hidden = detailsComplete;
+  if (description) {
+    description.textContent = detailsComplete
+      ? 'Your donor information is copied from your account.'
+      : 'Complete your blood group, phone, and location in My Account first.';
+  }
+}
+
+function renderDonorActions(donor) {
+  if (!currentUser || donor.owner_user_id !== currentUser.id) {
+    return '<span class="text-muted">Owner managed</span>';
+  }
+  const donorID = escapeHTML(donor.id);
+  const donorName = escapeHTML(donor.name);
+  return '<div class="donor-actions">' +
+    '<button type="button" class="btn btn-secondary btn-sm" data-donor-action="edit" data-donor-id="' + donorID + '">Edit Profile</button>' +
+    '<button type="button" class="btn btn-secondary btn-sm" data-donor-action="record" data-donation-action="record" data-donor-id="' + donorID + '" data-donor-name="' + donorName + '">Record Donation</button>' +
+    '<button type="button" class="btn btn-secondary btn-sm" data-donor-action="availability" data-donor-id="' + donorID + '">Hide from directory</button>' +
+    '<button type="button" class="btn btn-danger btn-sm" data-donor-action="delete" data-donor-id="' + donorID + '">Delete Profile</button>' +
+    '</div>';
+}
+
+function openDonorEditor(donor) {
+  if (!currentUser || !getToken() || donor.owner_user_id !== currentUser.id) {
+    showFeedback('donor-list-feedback', 'Only the signed-in account that registered this profile can edit it.', true);
+    return;
+  }
+  document.getElementById('donor-id').value = donor.id;
+  document.getElementById('donor-name').value = donor.name || '';
+  document.getElementById('donor-email').value = donor.email || '';
+  document.getElementById('donor-phone').value = donor.phone || '';
+  document.getElementById('donor-blood-group').value = donor.blood_group || '';
+  document.getElementById('donor-city').value = donor.city || '';
+  document.getElementById('donor-availability').checked = Boolean(donor.availability);
+  document.getElementById('donor-section-title').textContent = 'Edit My Volunteer Donor Profile';
+  document.getElementById('donor-section-desc').textContent = 'Only your signed-in account can update or delete this profile.';
+  document.getElementById('donor-submit-btn').textContent = 'Save Profile Changes';
+  document.getElementById('cancel-donor-edit-btn').hidden = false;
+  navigateToAppRoute('register-donor');
+  window.setTimeout(() => document.getElementById('donor-form').scrollIntoView({ behavior: 'smooth', block: 'nearest' }), 0);
+}
+
+async function handleDonorTableAction(event) {
+  const button = event.target.closest('[data-donor-action]');
+  if (!button) return;
+  const donor = donorRecords.find((item) => item.id === button.dataset.donorId);
+  if (!currentUser || !getToken() || !donor || donor.owner_user_id !== currentUser.id) {
+    showFeedback('donor-list-feedback', 'Only the signed-in account that registered this profile can manage it.', true);
+    return;
+  }
+  if (button.dataset.donorAction === 'edit') {
+    openDonorEditor(donor);
+    return;
+  }
+  const feedbackId = button.closest('#my-donor-profile-content') ? 'my-donor-feedback' : 'donor-list-feedback';
+  if (button.dataset.donorAction === 'record') {
+    navigateToAppRoute('registered-donors');
+    openDonationFormForDonor(donor);
+    return;
+  }
+  if (button.dataset.donorAction === 'availability') {
+    const available = !donor.availability;
+    try {
+      const res = await fetch('/api/donors/' + encodeURIComponent(donor.id), {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + getToken() },
+        body: JSON.stringify({
+          name: donor.name,
+          email: donor.email,
+          phone: donor.phone,
+          blood_group: donor.blood_group,
+          city: donor.city,
+          availability: available,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Could not update donor availability.');
+      await loadDonors();
+      showFeedback(feedbackId, available ? 'Your donor profile is visible in the directory again.' : 'Your donor profile is hidden from the public directory.', false);
+    } catch (err) {
+      showFeedback(feedbackId, err.message || 'Could not update donor availability.', true);
+    }
+    return;
+  }
+  if (button.dataset.donorAction !== 'delete') return;
+  if (!window.confirm('Delete your donor profile and its donation history? This cannot be undone.')) return;
+
+  try {
+    const res = await fetch('/api/donors/' + encodeURIComponent(donor.id), {
+      method: 'DELETE',
+      headers: { 'Authorization': 'Bearer ' + getToken() },
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Could not delete this donor profile.');
+    if (document.getElementById('donor-id').value === donor.id) resetDonorForm();
+    await loadDonors();
+    showFeedback(feedbackId, 'Your donor profile and its donation history were deleted.', false);
+  } catch (err) {
+    showFeedback(feedbackId, err.message || 'Could not delete this donor profile.', true);
+  }
+}
+
 function openDonationForm(event) {
   const button = event.target.closest('[data-donation-action="record"]');
   if (!button) return;
+  openDonationFormForDonor({ id: button.dataset.donorId, name: button.dataset.donorName });
+}
 
+function openDonationFormForDonor(donor) {
   const form = document.getElementById('donation-record-form');
   const dateInput = document.getElementById('donation-date');
   const today = getLocalDateOnly(new Date());
-  document.getElementById('donation-donor-id').value = button.dataset.donorId;
-  document.getElementById('donation-donor-name').textContent = `Donor: ${button.dataset.donorName}`;
+  document.getElementById('donation-donor-id').value = donor.id;
+  document.getElementById('donation-donor-name').textContent = 'Donor: ' + donor.name;
   dateInput.max = today;
   dateInput.value = today;
   form.hidden = false;
@@ -484,45 +1027,52 @@ function closeDonationForm() {
   form.hidden = true;
 }
 
-async function handleDonorSubmit(e) {
-  e.preventDefault();
-
-  if (!getToken()) {
-    showFeedback('donor-form-feedback', 'Please sign in before registering a volunteer donor.', true);
+async function submitDonorAvailability(availability) {
+  if (!currentUser || !getToken()) {
+    updateDonorRegistrationAccess();
+    showFeedback('donor-form-feedback', 'Sign in before submitting your donor information.', true);
+    return;
+  }
+  if (availability && !document.getElementById('donor-availability').checked) {
+    showFeedback('donor-form-feedback', 'Tick “Are you ready for blood donation?” before submitting.', true);
     return;
   }
 
-  const payload = {
-    name: document.getElementById('donor-name').value.trim(),
-    email: document.getElementById('donor-email').value.trim(),
-    phone: document.getElementById('donor-phone').value.trim(),
-    blood_group: document.getElementById('donor-blood-group').value,
-    city: document.getElementById('donor-city').value.trim(),
-    availability: document.getElementById('donor-availability').checked,
-  };
-
+  const submitButton = document.getElementById('donor-submit-btn');
+  const unsubmitButton = document.getElementById('donor-unsubmit-btn');
+  submitButton.disabled = true;
+  unsubmitButton.disabled = true;
   try {
-    const res = await fetch('/api/donors', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${getToken()}` },
-      body: JSON.stringify(payload),
+    const res = await fetch('/api/donors/mine', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + getToken() },
+      body: JSON.stringify({ availability }),
     });
+    const data = await readAPIResponse(res, "Could not update donor submission.");
+    if (!res.ok) throw new Error(data.error || 'Could not update donor submission.');
 
-    const data = await res.json();
-
-    if (!res.ok) {
-      showFeedback('donor-form-feedback', data.error || 'Failed to register volunteer donor.', true);
-      return;
-    }
-
-    showFeedback('donor-form-feedback', `Volunteer donor ${data.name} (${data.blood_group}) registered successfully!`, false);
-    document.getElementById('donor-form').reset();
-    document.getElementById('donor-availability').checked = true;
-
-    loadDonors();
+    await loadDonors();
+    showFeedback(
+      'donor-form-feedback',
+      availability
+        ? 'Submitted. Your account information now appears in the Donor Directory.'
+        : 'Unsubmitted. Your information has been removed from the Donor Directory.',
+      false
+    );
   } catch (err) {
-    showFeedback('donor-form-feedback', `Network error: ${err.message}`, true);
+    showFeedback('donor-form-feedback', err.message || 'Could not update donor submission.', true);
+  } finally {
+    updateDonorRegistrationAccess();
   }
+}
+
+async function handleDonorSubmit(e) {
+  e.preventDefault();
+  await submitDonorAvailability(true);
+}
+
+async function handleDonorUnsubmit() {
+  await submitDonorAvailability(false);
 }
 
 // -------------------------------------------------------------
@@ -530,6 +1080,7 @@ async function handleDonorSubmit(e) {
 // -------------------------------------------------------------
 
 async function loadBloodRequests() {
+  await loadMyBloodRequests();
   const tbody = document.getElementById('requests-tbody');
   tbody.innerHTML = '<tr><td colspan="7" class="text-center text-muted">Loading requests...</td></tr>';
 
@@ -572,7 +1123,7 @@ async function loadBloodRequests() {
       if (urgency === 'critical') urgencyBadge = 'badge-critical';
       else if (urgency === 'urgent') urgencyBadge = 'badge-urgent';
 
-      const isOwner = currentUser && r.owner_user_id === currentUser.id;
+      const isOwner = currentUser && requestRecords.some((request) => request.id === r.id && request.owner_user_id === currentUser.id);
       const actions = status === 'open' && isOwner ? `
         <div class="request-actions">
           <button type="button" class="btn btn-secondary" data-request-action="edit" data-request-id="${escapeHTML(r.id)}">Edit</button>
@@ -646,7 +1197,7 @@ async function handleRequestSubmit(e) {
     document.getElementById('request-form').reset();
     document.getElementById('req-urgency').value = 'normal';
 
-    loadBloodRequests();
+    await loadBloodRequests();
   } catch (err) {
     showFeedback('request-form-feedback', `Network error: ${err.message}`, true);
   }
@@ -658,6 +1209,13 @@ async function handleRequestTableAction(event) {
 
   const requestId = button.dataset.requestId;
   const action = button.dataset.requestAction;
+  const ownedRequest = requestRecords.find((request) => request.id === requestId && currentUser && request.owner_user_id === currentUser.id);
+  if (!currentUser || !getToken() || !ownedRequest) {
+    const feedbackId = event.currentTarget.id === 'my-request-list' ? 'my-requests-feedback' : 'request-list-feedback';
+    showFeedback(feedbackId, 'Only the account that submitted this request can manage it.', true);
+    return;
+  }
+  const fromAccount = event.currentTarget.id === 'my-request-list';
   if (action === 'delete') {
     if (!window.confirm('Delete this blood request permanently?')) return;
     try {
@@ -688,6 +1246,7 @@ async function handleRequestTableAction(event) {
       document.getElementById('edit-city').value = request.city || '';
       document.getElementById('edit-contact-phone').value = request.contact_phone || '';
       document.getElementById('request-edit-form').hidden = false;
+      if (fromAccount) navigateToAppRoute('active-requests');
       document.getElementById('request-edit-form').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     } catch (err) {
       window.alert(err.message);
@@ -834,6 +1393,9 @@ async function handleMatchSearch(e) {
 document.addEventListener('DOMContentLoaded', () => {
   // Main navigation swaps the visible page and records the selected page in the URL hash.
   window.addEventListener('hashchange', updateAppPageFromHash);
+  window.addEventListener('storage', (event) => {
+    if (event.key === TOKEN_KEY) checkAuthAndLoadProfile();
+  });
   document.getElementById('top-navigation').addEventListener('click', (event) => {
     const link = event.target.closest('[data-page-route]');
     if (link && window.location.hash === link.hash) {
@@ -849,14 +1411,21 @@ document.addEventListener('DOMContentLoaded', () => {
   // Bind User Account forms and actions
   document.getElementById('login-form').addEventListener('submit', handleLoginSubmit);
   document.getElementById('register-form').addEventListener('submit', handleRegisterSubmit);
+  document.getElementById('reg-profile-image').addEventListener('change', () => {
+    handleProfileImageSelection('reg-profile-image', 'reg-profile-image-preview', 'reg-profile-image-empty', 'register-feedback');
+  });
+  document.getElementById('account-profile-image').addEventListener('change', () => {
+    handleProfileImageSelection('account-profile-image', 'account-profile-image-preview', 'account-profile-image-empty', 'account-details-feedback');
+  });
+  document.getElementById('account-details-form').addEventListener('submit', handleAccountDetailsSubmit);
+  document.getElementById('save-profile-picture-btn').addEventListener('click', handleProfilePictureSave);
   document.getElementById('logout-btn').addEventListener('click', handleLogout);
   document.getElementById('header-auth-btn').addEventListener('click', handleHeaderAuthClick);
 
   // Bind Donor, Request, and Match forms
   document.getElementById('donor-form').addEventListener('submit', handleDonorSubmit);
-  document.getElementById('donors-tbody').addEventListener('click', openDonationForm);
-  document.getElementById('donation-record-form').addEventListener('submit', handleDonationRecordSubmit);
-  document.getElementById('cancel-donation-btn').addEventListener('click', closeDonationForm);
+  document.getElementById('donor-unsubmit-btn').addEventListener('click', handleDonorUnsubmit);
+  document.getElementById('my-request-list').addEventListener('click', handleRequestTableAction);
   document.getElementById('request-form').addEventListener('submit', handleRequestSubmit);
   document.getElementById('match-form').addEventListener('submit', handleMatchSearch);
 
@@ -870,6 +1439,8 @@ document.addEventListener('DOMContentLoaded', () => {
 
   // Bind refresh buttons
   document.getElementById('refresh-donors-btn').addEventListener('click', loadDonors);
+  document.getElementById('donor-directory-search').addEventListener('input', applyDonorDirectoryFilters);
+  document.getElementById('donor-directory-blood-group').addEventListener('change', applyDonorDirectoryFilters);
   document.getElementById('refresh-requests-btn').addEventListener('click', loadBloodRequests);
 
   // Check authentication session and load initial data

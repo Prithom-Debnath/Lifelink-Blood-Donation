@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"lifelink/internal/models"
@@ -26,7 +27,14 @@ var (
 
 // OwnedDonorRepository supports owner-checked donor mutations.
 type OwnedDonorRepository interface {
+	UpdateOwned(ctx context.Context, id, ownerUserID string, donor *models.Donor) error
 	RecordDonationOwned(ctx context.Context, id, ownerUserID string, donation models.DonationRecord) error
+	DeleteOwned(ctx context.Context, id, ownerUserID string) error
+}
+
+// LegacyDonorClaimer links older unowned donor records to their verified account owner.
+type LegacyDonorClaimer interface {
+	ClaimLegacyByEmail(ctx context.Context, email, ownerUserID string) error
 }
 
 // DonorRepository defines data access methods for donor records.
@@ -92,6 +100,41 @@ func (r *MongoDonorRepository) List(ctx context.Context) ([]models.Donor, error)
 	return donors, nil
 }
 
+// ClaimLegacyByEmail links older unowned donor records to the authenticated account
+// only when their contact email matches the signed-in account email.
+func (r *MongoDonorRepository) ClaimLegacyByEmail(ctx context.Context, email, ownerUserID string) error {
+	normalizedEmail := strings.ToLower(strings.TrimSpace(email))
+	ownerUserID = strings.TrimSpace(ownerUserID)
+	if normalizedEmail == "" || ownerUserID == "" {
+		return nil
+	}
+
+	donors, err := r.List(ctx)
+	if err != nil {
+		return err
+	}
+	for _, donor := range donors {
+		if donor.OwnerUserID != "" || strings.ToLower(strings.TrimSpace(donor.Email)) != normalizedEmail {
+			continue
+		}
+		filter := bson.M{
+			"_id": donor.ID,
+			"$or": bson.A{
+				bson.M{"owner_user_id": bson.M{"$exists": false}},
+				bson.M{"owner_user_id": ""},
+			},
+		}
+		_, err := r.collection.UpdateOne(ctx, filter, bson.M{"$set": bson.M{
+			"owner_user_id": ownerUserID,
+			"updated_at":    time.Now().UTC(),
+		}})
+		if err != nil {
+			return fmt.Errorf("failed to link legacy donor profile: %w", err)
+		}
+	}
+	return nil
+}
+
 // FindByID retrieves a single donor by their hex ObjectID.
 // Returns ErrInvalidID if the ID format is invalid, or ErrNotFound if no record matches.
 func (r *MongoDonorRepository) FindByID(ctx context.Context, id string) (*models.Donor, error) {
@@ -115,6 +158,15 @@ func (r *MongoDonorRepository) FindByID(ctx context.Context, id string) (*models
 // Update modifies an existing donor record's fields and updates the updated_at timestamp.
 // Returns ErrInvalidID if the ID format is invalid, or ErrNotFound if no record was updated.
 func (r *MongoDonorRepository) Update(ctx context.Context, id string, donor *models.Donor) error {
+	return r.update(ctx, id, "", donor)
+}
+
+// UpdateOwned modifies a donor only when the authenticated account owns it.
+func (r *MongoDonorRepository) UpdateOwned(ctx context.Context, id, ownerUserID string, donor *models.Donor) error {
+	return r.update(ctx, id, ownerUserID, donor)
+}
+
+func (r *MongoDonorRepository) update(ctx context.Context, id, ownerUserID string, donor *models.Donor) error {
 	objID, err := bson.ObjectIDFromHex(id)
 	if err != nil {
 		return ErrInvalidID
@@ -124,24 +176,38 @@ func (r *MongoDonorRepository) Update(ctx context.Context, id string, donor *mod
 
 	update := bson.M{
 		"$set": bson.M{
-			"name":         donor.Name,
-			"email":        donor.Email,
-			"phone":        donor.Phone,
-			"blood_group":  donor.BloodGroup,
-			"city":         donor.City,
-			"availability": donor.Availability,
-			"latitude":     donor.Latitude,
-			"longitude":    donor.Longitude,
-			"updated_at":   donor.UpdatedAt,
+			"name":          donor.Name,
+			"email":         donor.Email,
+			"phone":         donor.Phone,
+			"blood_group":   donor.BloodGroup,
+			"city":          donor.City,
+			"profile_image": donor.ProfileImage,
+			"availability":  donor.Availability,
+			"latitude":      donor.Latitude,
+			"longitude":     donor.Longitude,
+			"updated_at":    donor.UpdatedAt,
 		},
 	}
 
-	result, err := r.collection.UpdateOne(ctx, bson.M{"_id": objID}, update)
+	filter := bson.M{"_id": objID}
+	if ownerUserID != "" {
+		filter["owner_user_id"] = ownerUserID
+	}
+	result, err := r.collection.UpdateOne(ctx, filter, update)
 	if err != nil {
 		return fmt.Errorf("failed to execute donor update: %w", err)
 	}
 
 	if result.MatchedCount == 0 {
+		if ownerUserID != "" {
+			donor, findErr := r.FindByID(ctx, id)
+			if findErr != nil {
+				return findErr
+			}
+			if donor.OwnerUserID != ownerUserID {
+				return ErrDonorForbidden
+			}
+		}
 		return ErrNotFound
 	}
 
@@ -201,17 +267,39 @@ func (r *MongoDonorRepository) recordDonation(ctx context.Context, id, ownerUser
 // Delete removes a donor record by their hex ObjectID.
 // Returns ErrInvalidID if the ID format is invalid, or ErrNotFound if no record was deleted.
 func (r *MongoDonorRepository) Delete(ctx context.Context, id string) error {
+	return r.delete(ctx, id, "")
+}
+
+// DeleteOwned removes a donor only when the authenticated account owns it.
+func (r *MongoDonorRepository) DeleteOwned(ctx context.Context, id, ownerUserID string) error {
+	return r.delete(ctx, id, ownerUserID)
+}
+
+func (r *MongoDonorRepository) delete(ctx context.Context, id, ownerUserID string) error {
 	objID, err := bson.ObjectIDFromHex(id)
 	if err != nil {
 		return ErrInvalidID
 	}
 
-	result, err := r.collection.DeleteOne(ctx, bson.M{"_id": objID})
+	filter := bson.M{"_id": objID}
+	if ownerUserID != "" {
+		filter["owner_user_id"] = ownerUserID
+	}
+	result, err := r.collection.DeleteOne(ctx, filter)
 	if err != nil {
 		return fmt.Errorf("failed to execute donor delete: %w", err)
 	}
 
 	if result.DeletedCount == 0 {
+		if ownerUserID != "" {
+			donor, findErr := r.FindByID(ctx, id)
+			if findErr != nil {
+				return findErr
+			}
+			if donor.OwnerUserID != ownerUserID {
+				return ErrDonorForbidden
+			}
+		}
 		return ErrNotFound
 	}
 

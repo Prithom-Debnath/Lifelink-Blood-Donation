@@ -14,18 +14,26 @@ import (
 
 // DonorHandler defines HTTP handlers for donor CRUD operations.
 type DonorHandler struct {
-	repo repositories.DonorRepository
+	repo     repositories.DonorRepository
+	userRepo repositories.UserRepository
 }
 
 // NewDonorHandler creates a new DonorHandler instance with the given repository.
-func NewDonorHandler(repo repositories.DonorRepository) *DonorHandler {
+func NewDonorHandler(repo repositories.DonorRepository, userRepo repositories.UserRepository) *DonorHandler {
 	return &DonorHandler{
-		repo: repo,
+		repo: repo, userRepo: userRepo,
 	}
 }
 
 // CreateDonor handles POST /api/donors to register a new blood donor.
 func (h *DonorHandler) CreateDonor(c *gin.Context) {
+	ownerValue, exists := c.Get("userID")
+	ownerID, validOwner := ownerValue.(string)
+	if !exists || !validOwner || strings.TrimSpace(ownerID) == "" {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "Sign in before registering a donor"})
+		return
+	}
+
 	var donor models.Donor
 
 	// Bind request JSON payload to the Donor struct
@@ -35,10 +43,13 @@ func (h *DonorHandler) CreateDonor(c *gin.Context) {
 		})
 		return
 	}
-	if owner, ok := c.Get("userID"); ok {
-		donor.OwnerUserID, _ = owner.(string)
+	if h.userRepo != nil {
+		if err := h.populateDonorFromAccount(c, &donor); err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "Could not load your account details"})
+			return
+		}
 	}
-
+	donor.OwnerUserID = strings.TrimSpace(ownerID)
 	// Validate required fields, email format, and supported blood group
 	if err := donor.Validate(); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{
@@ -68,7 +79,160 @@ func (h *DonorHandler) ListDonors(c *gin.Context) {
 		return
 	}
 
-	c.JSON(http.StatusOK, donors)
+	available := make([]models.Donor, 0, len(donors))
+	for _, donor := range donors {
+		if donor.Availability {
+			donor.OwnerUserID = ""
+			donor.DonationHistory = nil
+			available = append(available, donor)
+		}
+	}
+	c.JSON(http.StatusOK, available)
+}
+
+// ListMyDonors returns every donor profile owned by the authenticated account.
+func (h *DonorHandler) ListMyDonors(c *gin.Context) {
+	ownerValue, exists := c.Get("userID")
+	ownerID, validOwner := ownerValue.(string)
+	if !exists || !validOwner || strings.TrimSpace(ownerID) == "" {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "Sign in to view your donor profiles"})
+		return
+	}
+
+	accountEmailValue, _ := c.Get("userEmail")
+	accountEmail, _ := accountEmailValue.(string)
+	if claimer, ok := h.repo.(repositories.LegacyDonorClaimer); ok && strings.TrimSpace(accountEmail) != "" {
+		if err := claimer.ClaimLegacyByEmail(c.Request.Context(), accountEmail, ownerID); err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to link your older donor profile"})
+			return
+		}
+	}
+
+	donors, err := h.repo.List(c.Request.Context())
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to retrieve your donor profiles"})
+		return
+	}
+
+	mine := make([]models.Donor, 0)
+	for _, donor := range donors {
+		if donor.OwnerUserID == ownerID {
+			mine = append(mine, donor)
+		}
+	}
+	c.JSON(http.StatusOK, mine)
+}
+
+// SetMyDonorAvailability submits or removes the signed-in account's donor listing.
+func (h *DonorHandler) SetMyDonorAvailability(c *gin.Context) {
+	ownerValue, exists := c.Get("userID")
+	ownerID, validOwner := ownerValue.(string)
+	if !exists || !validOwner || strings.TrimSpace(ownerID) == "" {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "Sign in to manage your donor listing"})
+		return
+	}
+	if h.userRepo == nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "Account details are unavailable"})
+		return
+	}
+
+	var request struct {
+		Availability *bool `json:"availability"`
+	}
+	if err := c.ShouldBindJSON(&request); err != nil || request.Availability == nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Choose whether to submit or unsubmit your donor listing"})
+		return
+	}
+
+	user, err := h.userRepo.FindByID(c.Request.Context(), ownerID)
+	if err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "Account details not found"})
+		return
+	}
+	if claimer, ok := h.repo.(repositories.LegacyDonorClaimer); ok {
+		if err := claimer.ClaimLegacyByEmail(c.Request.Context(), user.Email, ownerID); err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "Could not load your donor listing"})
+			return
+		}
+	}
+	donors, err := h.repo.List(c.Request.Context())
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Could not load donor listings"})
+		return
+	}
+	owned := make([]models.Donor, 0)
+	for _, donor := range donors {
+		if donor.OwnerUserID == ownerID {
+			owned = append(owned, donor)
+		}
+	}
+	ownedRepo, ok := h.repo.(repositories.OwnedDonorRepository)
+	if len(owned) > 0 && !ok {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Donor ownership checks are unavailable"})
+		return
+	}
+
+	if *request.Availability {
+		donor := models.Donor{
+			OwnerUserID: ownerID, Name: user.Name, Email: user.Email, Phone: user.Phone,
+			BloodGroup: user.BloodGroup, City: user.City, ProfileImage: user.ProfileImage, Availability: true,
+		}
+		if err := donor.Validate(); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "Complete your account name, email, phone, blood group, and location first"})
+			return
+		}
+		if len(owned) == 0 {
+			if err := h.repo.Create(c.Request.Context(), &donor); err != nil {
+				c.JSON(http.StatusInternalServerError, gin.H{"error": "Could not submit your donor listing"})
+				return
+			}
+		} else {
+			for i, existing := range owned {
+				if i == 0 {
+					donor.ID = existing.ID
+					if err := ownedRepo.UpdateOwned(c.Request.Context(), existing.ID.Hex(), ownerID, &donor); err != nil {
+						c.JSON(http.StatusInternalServerError, gin.H{"error": "Could not submit your donor listing"})
+						return
+					}
+					continue
+				}
+				existing.Availability = false
+				if err := ownedRepo.UpdateOwned(c.Request.Context(), existing.ID.Hex(), ownerID, &existing); err != nil {
+					c.JSON(http.StatusInternalServerError, gin.H{"error": "Could not update your older donor listing"})
+					return
+				}
+			}
+		}
+	} else {
+		for _, existing := range owned {
+			existing.Availability = false
+			if err := ownedRepo.UpdateOwned(c.Request.Context(), existing.ID.Hex(), ownerID, &existing); err != nil {
+				c.JSON(http.StatusInternalServerError, gin.H{"error": "Could not unsubmit your donor listing"})
+				return
+			}
+		}
+	}
+	c.JSON(http.StatusOK, gin.H{"availability": *request.Availability})
+}
+
+func (h *DonorHandler) populateDonorFromAccount(c *gin.Context, donor *models.Donor) error {
+	ownerValue, exists := c.Get("userID")
+	ownerID, ok := ownerValue.(string)
+	if !exists || !ok || strings.TrimSpace(ownerID) == "" || h.userRepo == nil {
+		return errors.New("authenticated account not found")
+	}
+	user, err := h.userRepo.FindByID(c.Request.Context(), ownerID)
+	if err != nil {
+		return err
+	}
+	donor.Name = user.Name
+	donor.Email = user.Email
+	donor.Phone = user.Phone
+	donor.BloodGroup = user.BloodGroup
+	donor.City = user.City
+	donor.ProfileImage = user.ProfileImage
+	donor.OwnerUserID = ownerID
+	return nil
 }
 
 // GetDonorByID handles GET /api/donors/:id to retrieve a specific donor by their ObjectID.
@@ -95,6 +259,8 @@ func (h *DonorHandler) GetDonorByID(c *gin.Context) {
 		return
 	}
 
+	donor.OwnerUserID = ""
+	donor.DonationHistory = nil
 	c.JSON(http.StatusOK, donor)
 }
 
@@ -110,6 +276,12 @@ func (h *DonorHandler) UpdateDonor(c *gin.Context) {
 		return
 	}
 
+	if h.userRepo != nil {
+		if err := h.populateDonorFromAccount(c, &donor); err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "Could not load your account details"})
+			return
+		}
+	}
 	// Validate required fields, email format, and supported blood group
 	if err := donor.Validate(); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{
@@ -118,7 +290,13 @@ func (h *DonorHandler) UpdateDonor(c *gin.Context) {
 		return
 	}
 
-	if err := h.repo.Update(c.Request.Context(), id, &donor); err != nil {
+	ownerID, _ := c.Get("userID")
+	ownedRepo, ok := h.repo.(repositories.OwnedDonorRepository)
+	if !ok {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Ownership checks are unavailable"})
+		return
+	}
+	if err := ownedRepo.UpdateOwned(c.Request.Context(), id, ownerID.(string), &donor); err != nil {
 		if errors.Is(err, repositories.ErrInvalidID) {
 			c.JSON(http.StatusBadRequest, gin.H{
 				"error": "Invalid donor ID format",
@@ -131,6 +309,10 @@ func (h *DonorHandler) UpdateDonor(c *gin.Context) {
 			})
 			return
 		}
+		if errors.Is(err, repositories.ErrDonorForbidden) {
+			c.JSON(http.StatusForbidden, gin.H{"error": "Only the account that registered this donor can update it"})
+			return
+		}
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"error": "Failed to update donor",
 		})
@@ -140,9 +322,7 @@ func (h *DonorHandler) UpdateDonor(c *gin.Context) {
 	// Fetch and return the updated document
 	updated, err := h.repo.FindByID(c.Request.Context(), id)
 	if err != nil {
-		c.JSON(http.StatusOK, gin.H{
-			"message": "Donor updated successfully",
-		})
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Donor was updated but could not be reloaded"})
 		return
 	}
 
@@ -210,7 +390,13 @@ func (h *DonorHandler) RecordDonation(c *gin.Context) {
 func (h *DonorHandler) DeleteDonor(c *gin.Context) {
 	id := c.Param("id")
 
-	if err := h.repo.Delete(c.Request.Context(), id); err != nil {
+	ownerID, _ := c.Get("userID")
+	ownedRepo, ok := h.repo.(repositories.OwnedDonorRepository)
+	if !ok {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Ownership checks are unavailable"})
+		return
+	}
+	if err := ownedRepo.DeleteOwned(c.Request.Context(), id, ownerID.(string)); err != nil {
 		if errors.Is(err, repositories.ErrInvalidID) {
 			c.JSON(http.StatusBadRequest, gin.H{
 				"error": "Invalid donor ID format",
@@ -221,6 +407,10 @@ func (h *DonorHandler) DeleteDonor(c *gin.Context) {
 			c.JSON(http.StatusNotFound, gin.H{
 				"error": "Donor not found",
 			})
+			return
+		}
+		if errors.Is(err, repositories.ErrDonorForbidden) {
+			c.JSON(http.StatusForbidden, gin.H{"error": "Only the account that registered this donor can delete it"})
 			return
 		}
 		c.JSON(http.StatusInternalServerError, gin.H{

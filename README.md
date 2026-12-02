@@ -284,6 +284,7 @@ All API endpoints use the `/api` prefix and communicate using standard JSON.
 
 #### 6. Register Volunteer Blood Donor
 - **Method & Path:** `POST /api/donors`
+- **Authentication:** Bearer token required. The signed-in account becomes the owner of this donor record.
 - **Status Code:** `201 Created`
 - **Request Body:**
   ```json
@@ -307,7 +308,8 @@ All API endpoints use the `/api` prefix and communicate using standard JSON.
 
 #### 9. Update Donor
 - **Method & Path:** `PUT /api/donors/:id`
-- **Status Codes:** `200 OK`, `400 Bad Request`, `404 Not Found`
+- **Authentication:** Bearer token required. Only the account that registered the donor can update it.
+- **Status Codes:** `200 OK`, `400 Bad Request`, `401 Unauthorized`, `403 Forbidden`, `404 Not Found`
 
 #### 10. Record Donor Donation
 - **Method & Path:** `POST /api/donors/:id/donations`
@@ -319,7 +321,8 @@ All API endpoints use the `/api` prefix and communicate using standard JSON.
 
 #### 11. Delete Donor
 - **Method & Path:** `DELETE /api/donors/:id`
-- **Status Codes:** `200 OK`, `400 Bad Request`, `404 Not Found`
+- **Authentication:** Bearer token required. Only the account that registered the donor can delete it.
+- **Status Codes:** `200 OK`, `400 Bad Request`, `401 Unauthorized`, `403 Forbidden`, `404 Not Found`
 
 #### 12. Create Blood Request
 - **Method & Path:** `POST /api/requests`
@@ -445,6 +448,7 @@ The top navigation opens a focused view for each item. It includes account pages
 ### 2. Volunteer Blood Donor Registration:
 - Register with a name, email, phone, blood group, and a location typed as an area and city (for example, `Dhanmondi, Dhaka`).
 - Enter a familiar area name, city, or both so recipients can find the donor by typing part of that location.
+- Editing or deleting a donor requires signing in to the account that registered that donor.
 - In the donor directory, record past donation dates and optional locations. LifeLink shows the history and a 120-day reminder date; this reminder is not medical clearance to donate.
 - Sign in before registering a donor. Only the same account can add that donor's donation history.
 

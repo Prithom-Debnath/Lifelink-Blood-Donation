@@ -269,6 +269,15 @@ main [data-page-view][hidden] {
   align-items: center;
   justify-content: center;
   border-radius: 50%;
+  flex: 0 0 50px;
+  overflow: hidden;
+}
+
+.profile-avatar img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border-radius: inherit;
 }
 
 .profile-header h3 {
@@ -318,6 +327,99 @@ main [data-page-view][hidden] {
   justify-content: flex-end;
   padding-top: 0.75rem;
   border-top: 1px solid var(--border-color);
+}
+
+.my-donor-section {
+  margin-top: 1.25rem;
+  padding: 1.25rem;
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  background: #fff;
+}
+
+.my-donor-section h3 {
+  margin-bottom: 0.3rem;
+}
+
+.my-donor-card {
+  margin-top: 0.8rem;
+  padding: 1rem;
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  background: #fcfcfd;
+}
+
+.my-donor-card + .my-donor-card {
+  margin-top: 0.75rem;
+}
+
+.my-donor-card-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.my-donor-card-header h4 {
+  margin: 0 0 0.35rem;
+}
+
+.my-donor-card-header p,
+.my-donor-contact {
+  color: var(--text-muted);
+}
+
+.my-donor-contact {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem 1.5rem;
+  margin: 0.8rem 0;
+}
+
+.my-donor-history-wrap {
+  margin: 0.75rem 0;
+}
+
+.my-donor-history {
+  margin: 0.35rem 0 0;
+  padding-left: 1.25rem;
+}
+
+.my-donor-empty {
+  padding: 1rem;
+  border: 1px dashed var(--border-color);
+  border-radius: 8px;
+}
+
+.donor-directory-toolbar {
+  align-items: end;
+}
+
+.donor-search-item {
+  flex: 1 1 280px;
+}
+
+.donor-search-item input {
+  min-width: min(100%, 280px);
+}
+
+.my-request-card {
+  margin-top: 0.8rem;
+  padding: 1rem;
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  background: #fcfcfd;
+}
+
+.my-request-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem;
+  justify-content: flex-end;
+}
+
+.my-donor-card-header {
+  flex-wrap: wrap;
 }
 
 /* Forms */
@@ -1102,6 +1204,19 @@ body::before {
   .profile-status {
     margin-left: 0;
   }
+}
+
+.donor-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  min-width: 210px;
+}
+
+.donor-actions .btn {
+  min-height: 34px;
+  padding: 0.35rem 0.55rem;
+  font-size: 0.76rem;
 }
 
 .request-actions {
@@ -1976,4 +2091,164 @@ body::before {
   #match-section {
     min-width: 0;
   }
+}
+
+.account-details-form {
+  margin-top: 1rem;
+  padding-top: 1rem;
+  border-top: 1px solid var(--border-color);
+}
+
+.account-details-form h4 {
+  margin-bottom: 0.35rem;
+}
+
+.donor-account-summary {
+  display: grid;
+  grid-template-columns: minmax(130px, 0.95fr) minmax(110px, 0.75fr) minmax(280px, 1.7fr) minmax(145px, 1fr) minmax(165px, 1.1fr);
+  gap: 0.75rem;
+  margin: 1rem 0;
+}
+
+.donor-account-summary > div {
+  padding: 0.8rem;
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  background: #fcfcfd;
+  min-width: 0;
+}
+
+.donor-account-summary span {
+  display: block;
+  margin-bottom: 0.25rem;
+  color: var(--text-muted);
+  font-size: 0.8rem;
+}
+
+.donor-account-summary strong {
+  overflow-wrap: anywhere;
+}
+
+.donor-summary-email strong {
+  display: block;
+  overflow-wrap: normal;
+  white-space: nowrap;
+  font-size: clamp(0.76rem, 1.12vw, 0.98rem);
+}
+
+.profile-picture-editor {
+  margin: 0.75rem 0 1.25rem;
+  padding: 1rem;
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  background: #fcfcfd;
+}
+
+.profile-picture-editor h4 {
+  margin-bottom: 0.25rem;
+}
+
+.profile-picture-editor .section-desc {
+  margin-bottom: 0.65rem;
+}
+
+.profile-picture-editor .form-group {
+  max-width: 520px;
+}
+
+.profile-picture-editor .btn {
+  margin-top: 0.2rem;
+}
+
+.profile-image-picker input[type="file"] {
+  width: 100%;
+  padding: 0.55rem;
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  background: #fff;
+}
+
+.profile-image-preview {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  min-height: 48px;
+  margin-top: 0.5rem;
+  color: var(--text-muted);
+  font-size: 0.82rem;
+}
+
+.profile-image-preview img {
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  object-fit: cover;
+  border: 1px solid var(--border-color);
+}
+
+.auth-status-indicator .auth-avatar {
+  width: 28px;
+  height: 28px;
+  flex: 0 0 28px;
+  border-radius: 50%;
+  object-fit: cover;
+}
+
+.donor-directory-person,
+.my-donor-identity {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.55rem;
+}
+
+.donor-avatar {
+  width: 38px;
+  height: 38px;
+  flex: 0 0 38px;
+  border-radius: 50%;
+  object-fit: cover;
+  border: 1px solid var(--border-color);
+}
+
+.my-donor-identity {
+  margin-bottom: 0.65rem;
+}
+
+@media (max-width: 1100px) {
+  .donor-account-summary {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .donor-summary-email {
+    grid-column: 1 / -1;
+  }
+}
+
+@media (max-width: 520px) {
+  .donor-account-summary {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .donor-summary-email {
+    grid-column: auto;
+  }
+}
+
+.donor-ready-check {
+  margin: 1.25rem 0;
+}
+
+.donor-ready-check label {
+  font-weight: 600;
+}
+
+.donor-submit-actions {
+  gap: 0.75rem;
+  margin-top: 1rem;
+}
+
+button:disabled,
+.btn:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
 }

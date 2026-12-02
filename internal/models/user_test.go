@@ -67,9 +67,12 @@ func TestRegisterRequest_Validate(t *testing.T) {
 		{
 			name: "valid request",
 			req: models.RegisterRequest{
-				Name:     "Test User",
-				Email:    "test@example.com",
-				Password: "password123",
+				Name:       "Test User",
+				Email:      "test@example.com",
+				Phone:      "+8801712345678",
+				BloodGroup: "A+",
+				City:       "Dhaka",
+				Password:   "password123",
 			},
 			wantErr: false,
 		},

@@ -28,6 +28,7 @@ type Donor struct {
 	Phone           string           `bson:"phone" json:"phone"`
 	BloodGroup      string           `bson:"blood_group" json:"blood_group"`
 	City            string           `bson:"city" json:"city"`
+	ProfileImage    string           `bson:"profile_image,omitempty" json:"profile_image,omitempty"`
 	Availability    bool             `bson:"availability" json:"availability"`
 	Latitude        *float64         `bson:"latitude,omitempty" json:"latitude,omitempty"`
 	Longitude       *float64         `bson:"longitude,omitempty" json:"longitude,omitempty"`

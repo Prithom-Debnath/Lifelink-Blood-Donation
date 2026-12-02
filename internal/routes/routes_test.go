@@ -64,6 +64,21 @@ func (m *mockUserRepoForRoutes) FindByEmail(ctx context.Context, email string) (
 	return nil, repositories.ErrUserNotFound
 }
 
+func (m *mockUserRepoForRoutes) UpdateAccountDetails(ctx context.Context, id string, details *models.UpdateAccountDetailsRequest) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	user, ok := m.users[id]
+	if !ok {
+		return repositories.ErrUserNotFound
+	}
+	user.Phone = strings.TrimSpace(details.Phone)
+	user.BloodGroup = details.BloodGroup
+	user.City = strings.TrimSpace(details.City)
+	user.UpdatedAt = time.Now().UTC()
+	m.users[id] = user
+	return nil
+}
+
 func (m *mockUserRepoForRoutes) FindByID(ctx context.Context, id string) (*models.User, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -139,6 +154,42 @@ func TestFrontendIndexServing(t *testing.T) {
 	}
 }
 
+func TestDonorMutationRoutesRequireAuthentication(t *testing.T) {
+	cfg := &config.Config{Port: "8080", AppEnv: "test", JWTSecret: "route-test-secret"}
+	donorRepo := repositories.NewDonorRepository(nil)
+	router := routes.SetupRouter(cfg, donorRepo, nil, nil)
+
+	for _, tc := range []struct {
+		method string
+		path   string
+	}{
+		{method: http.MethodPost, path: "/api/donors"},
+		{method: http.MethodGet, path: "/api/donors/mine"},
+		{method: http.MethodPut, path: "/api/donors/60d5ec49f1b24b2b8c8e1234"},
+		{method: http.MethodPost, path: "/api/donors/60d5ec49f1b24b2b8c8e1234/donations"},
+		{method: http.MethodDelete, path: "/api/donors/60d5ec49f1b24b2b8c8e1234"},
+	} {
+		req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(`{}`))
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		if w.Code != http.StatusUnauthorized {
+			t.Errorf("Expected %s %s without a token to return 401, got %d", tc.method, tc.path, w.Code)
+		}
+	}
+}
+
+func TestMyBloodRequestRouteRequiresAuthentication(t *testing.T) {
+	cfg := &config.Config{Port: "8080", AppEnv: "test", JWTSecret: "route-test-secret"}
+	requestRepo := repositories.NewBloodRequestRepository(nil)
+	router := routes.SetupRouter(cfg, nil, requestRepo, nil)
+	req := httptest.NewRequest(http.MethodGet, "/api/requests/mine", nil)
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("Expected GET /api/requests/mine without a token to return 401, got %d", w.Code)
+	}
+}
+
 func TestAuthRoutesIntegration(t *testing.T) {
 	cfg := &config.Config{
 		Port:      "8080",
@@ -152,7 +203,13 @@ func TestAuthRoutesIntegration(t *testing.T) {
 	regPayload := []byte(`{
 		"name": "Integration User",
 		"email": "integration@example.com",
-		"password": "mypassword123"
+		"password": "mypassword123",
+		"phone": "+8801712345678",
+		"blood_group": "B+",
+		"city": "Uttara, Dhaka",
+		"phone": "+8801712345678",
+		"blood_group": "B+",
+		"city": "Uttara, Dhaka"
 	}`)
 	regReq, _ := http.NewRequest(http.MethodPost, "/api/auth/register", bytes.NewBuffer(regPayload))
 	regReq.Header.Set("Content-Type", "application/json")

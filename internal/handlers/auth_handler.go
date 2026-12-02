@@ -56,9 +56,13 @@ func (h *AuthHandler) Register(c *gin.Context) {
 	}
 
 	user := &models.User{
-		Name:     req.Name,
-		Email:    req.Email,
-		Password: hashedPassword,
+		Name:         req.Name,
+		Email:        req.Email,
+		Phone:        req.Phone,
+		BloodGroup:   req.BloodGroup,
+		City:         req.City,
+		ProfileImage: req.ProfileImage,
+		Password:     hashedPassword,
 	}
 
 	if err := h.userRepo.Create(c.Request.Context(), user); err != nil {
@@ -143,6 +147,40 @@ func (h *AuthHandler) Login(c *gin.Context) {
 		"token":   token,
 		"user":    user,
 	})
+}
+
+// UpdateMe handles PUT /api/auth/me to update donor details on the signed-in account.
+func (h *AuthHandler) UpdateMe(c *gin.Context) {
+	userIDValue, exists := c.Get("userID")
+	userID, ok := userIDValue.(string)
+	if !exists || !ok || userID == "" {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "User authentication context missing"})
+		return
+	}
+
+	var details models.UpdateAccountDetailsRequest
+	if err := c.ShouldBindJSON(&details); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid request payload: " + err.Error()})
+		return
+	}
+	if err := details.Validate(); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	if err := h.userRepo.UpdateAccountDetails(c.Request.Context(), userID, &details); err != nil {
+		if errors.Is(err, repositories.ErrUserNotFound) || errors.Is(err, repositories.ErrInvalidUserID) {
+			c.JSON(http.StatusNotFound, gin.H{"error": "User account not found"})
+			return
+		}
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to update account details"})
+		return
+	}
+	user, err := h.userRepo.FindByID(c.Request.Context(), userID)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Account details were saved but could not be reloaded"})
+		return
+	}
+	c.JSON(http.StatusOK, user)
 }
 
 // GetMe handles protected GET /api/auth/me to return the profile of the signed-in user.

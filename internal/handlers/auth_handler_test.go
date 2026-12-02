@@ -70,6 +70,21 @@ func (m *mockUserRepo) FindByEmail(ctx context.Context, email string) (*models.U
 	return nil, repositories.ErrUserNotFound
 }
 
+func (m *mockUserRepo) UpdateAccountDetails(ctx context.Context, id string, details *models.UpdateAccountDetailsRequest) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	user, ok := m.users[id]
+	if !ok {
+		return repositories.ErrUserNotFound
+	}
+	user.Phone = strings.TrimSpace(details.Phone)
+	user.BloodGroup = details.BloodGroup
+	user.City = strings.TrimSpace(details.City)
+	user.UpdatedAt = time.Now().UTC()
+	m.users[id] = user
+	return nil
+}
+
 func (m *mockUserRepo) FindByID(ctx context.Context, id string) (*models.User, error) {
 	if _, err := bson.ObjectIDFromHex(id); err != nil {
 		return nil, repositories.ErrInvalidUserID
@@ -96,6 +111,7 @@ func setupAuthTestRouter(repo repositories.UserRepository, cfg *config.Config) *
 		api.POST("/register", authHandler.Register)
 		api.POST("/login", authHandler.Login)
 		api.GET("/me", middleware.AuthMiddleware(cfg.JWTSecret), authHandler.GetMe)
+		api.PUT("/me", middleware.AuthMiddleware(cfg.JWTSecret), authHandler.UpdateMe)
 	}
 
 	return router
@@ -107,9 +123,12 @@ func TestAuthHandler_Register_Success(t *testing.T) {
 	router := setupAuthTestRouter(repo, cfg)
 
 	payload := map[string]string{
-		"name":     "Dr. Amina Rahman",
-		"email":    "amina@example.com",
-		"password": "securepassword123",
+		"name":        "Dr. Amina Rahman",
+		"email":       "amina@example.com",
+		"password":    "securepassword123",
+		"phone":       "+8801712345678",
+		"blood_group": "A+",
+		"city":        "Dhanmondi, Dhaka",
 	}
 	body, _ := json.Marshal(payload)
 
@@ -140,6 +159,28 @@ func TestAuthHandler_Register_Success(t *testing.T) {
 	if resp.User.Email != "amina@example.com" {
 		t.Errorf("Expected user email 'amina@example.com', got '%s'", resp.User.Email)
 	}
+	if resp.User.Phone != "+8801712345678" || resp.User.BloodGroup != "A+" || resp.User.City != "Dhanmondi, Dhaka" {
+		t.Errorf("Expected registration to save donor details, got phone=%q blood=%q location=%q", resp.User.Phone, resp.User.BloodGroup, resp.User.City)
+	}
+
+	updatePayload, _ := json.Marshal(map[string]string{
+		"phone": "+8801999999999", "blood_group": "O-", "city": "Mirpur, Dhaka",
+	})
+	updateReq := httptest.NewRequest(http.MethodPut, "/api/auth/me", bytes.NewReader(updatePayload))
+	updateReq.Header.Set("Content-Type", "application/json")
+	updateReq.Header.Set("Authorization", "Bearer "+resp.Token)
+	updateW := httptest.NewRecorder()
+	router.ServeHTTP(updateW, updateReq)
+	if updateW.Code != http.StatusOK {
+		t.Fatalf("Expected profile update status 200, got %d. Body: %s", updateW.Code, updateW.Body.String())
+	}
+	var updatedUser models.User
+	if err := json.Unmarshal(updateW.Body.Bytes(), &updatedUser); err != nil {
+		t.Fatalf("Failed to decode updated account details: %v", err)
+	}
+	if updatedUser.Phone != "+8801999999999" || updatedUser.BloodGroup != "O-" || updatedUser.City != "Mirpur, Dhaka" {
+		t.Errorf("Account detail update did not persist: %+v", updatedUser)
+	}
 
 	// Verify plain text password is NEVER leaked in JSON response
 	rawResp := w.Body.String()
@@ -165,9 +206,12 @@ func TestAuthHandler_Register_DuplicateEmail(t *testing.T) {
 	})
 
 	payload := map[string]string{
-		"name":     "Duplicate Attempt",
-		"email":    "EXISTING@example.com", // case-insensitive duplicate check
-		"password": "password999",
+		"name":        "Duplicate Attempt",
+		"email":       "EXISTING@example.com", // case-insensitive duplicate check
+		"password":    "password999",
+		"phone":       "+8801712345678",
+		"blood_group": "A+",
+		"city":        "Dhaka",
 	}
 	body, _ := json.Marshal(payload)
 

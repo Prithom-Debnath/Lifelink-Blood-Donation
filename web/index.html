@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>LifeLink — Find and Offer Blood Donors</title>
-  <link rel="stylesheet" href="/static/style.css">
+  <link rel="stylesheet" href="/static/style.css?v=profile-picture-edit-20261202">
 </head>
 <body>
   <header class="app-header">
@@ -69,7 +69,7 @@
         <div>
           <strong>Important Distinction:</strong> 
           Creating a <em>User Account</em> here provides system credentials (email/password) and personal authentication.
-          If you want to register as an active <em>Blood Donor</em> (recording your blood group, typed location, and donation availability for recipients), choose <strong>Register Volunteer Blood Donor</strong> from the top menu.
+          If you want to register as an active <em>Blood Donor</em> (recording your blood group, typed location, and donation availability for recipients), choose <strong>Become a Donor</strong> from the top menu, then manage your donor profile from <strong>My account</strong>.
         </div>
       </div>
 
@@ -102,12 +102,38 @@
               <input type="text" id="reg-name" placeholder="e.g. Amiyo Das" required autocomplete="name">
             </div>
             <div class="form-group">
-              <label for="reg-email">Account Email *</label>
+              <label for="reg-email">Email Address *</label>
               <input type="email" id="reg-email" placeholder="e.g. amina@example.com" required autocomplete="email">
+            </div>
+            <div class="form-group">
+              <label for="reg-blood-group">Blood Group *</label>
+              <select id="reg-blood-group" required>
+                <option value="">-- Select Blood Group --</option>
+                <option value="A+">A+</option><option value="A-">A-</option>
+                <option value="B+">B+</option><option value="B-">B-</option>
+                <option value="AB+">AB+</option><option value="AB-">AB-</option>
+                <option value="O+">O+</option><option value="O-">O-</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label for="reg-phone">Phone Number *</label>
+              <input type="tel" id="reg-phone" placeholder="e.g. +8801819000000" required autocomplete="tel">
+            </div>
+            <div class="form-group">
+              <label for="reg-city">Location (Area, City) *</label>
+              <input type="text" id="reg-city" placeholder="e.g. Dhanmondi, Dhaka" required autocomplete="address-level2">
             </div>
             <div class="form-group">
               <label for="reg-password">Password (min 6 characters) *</label>
               <input type="password" id="reg-password" placeholder="Create a secure password" minlength="6" required autocomplete="new-password">
+            </div>
+            <div class="form-group profile-image-picker">
+              <label for="reg-profile-image">Profile picture (optional)</label>
+              <input type="file" id="reg-profile-image" accept="image/jpeg,image/png">
+              <div class="profile-image-preview">
+                <img id="reg-profile-image-preview" alt="Selected profile picture" hidden>
+                <span id="reg-profile-image-empty">No picture selected</span>
+              </div>
             </div>
             <div class="form-group form-actions">
               <button type="submit" class="btn btn-success" id="register-btn">Create Account</button>
@@ -122,7 +148,7 @@
         <p class="profile-login-required" id="profile-login-required" hidden>Please sign in to view your profile.</p>
         <div class="profile-card" id="profile-card" hidden>
           <div class="profile-header">
-            <div class="profile-avatar">👤</div>
+            <div class="profile-avatar" id="profile-avatar" aria-label="Profile picture">👤</div>
             <div>
               <h3 id="profile-name">User Name</h3>
               <p class="profile-subtitle">LifeLink Registered Member</p>
@@ -131,6 +157,23 @@
               <span class="badge badge-available">Authenticated</span>
             </div>
           </div>
+
+          <section class="profile-picture-editor" aria-labelledby="profile-picture-title">
+            <div>
+              <h4 id="profile-picture-title">Profile picture</h4>
+              <p class="section-desc">Choose a new picture whenever you want. Your donor listing will update too.</p>
+              <div class="form-group profile-image-picker">
+                <label for="account-profile-image">Choose a new picture (optional)</label>
+                <input type="file" id="account-profile-image" accept="image/jpeg,image/png">
+                <div class="profile-image-preview">
+                  <img id="account-profile-image-preview" alt="Profile picture preview" hidden>
+                  <span id="account-profile-image-empty">No picture selected</span>
+                </div>
+              </div>
+              <button type="button" class="btn btn-secondary" id="save-profile-picture-btn" disabled>Save picture</button>
+              <div id="profile-picture-feedback" class="feedback-msg"></div>
+            </div>
+          </section>
 
           <div class="profile-details-grid">
             <div class="profile-item">
@@ -147,10 +190,58 @@
             </div>
           </div>
 
+          <form id="account-details-form" class="account-details-form">
+            <h4>My account details</h4>
+            <p class="section-desc">These saved details are used if you submit yourself as a donor.</p>
+            <div class="form-row">
+              <div class="form-group">
+                <label for="account-blood-group">Blood Group *</label>
+                <select id="account-blood-group" required>
+                  <option value="">-- Select Blood Group --</option>
+                  <option value="A+">A+</option><option value="A-">A-</option>
+                  <option value="B+">B+</option><option value="B-">B-</option>
+                  <option value="AB+">AB+</option><option value="AB-">AB-</option>
+                  <option value="O+">O+</option><option value="O-">O-</option>
+                </select>
+              </div>
+              <div class="form-group">
+                <label for="account-phone">Phone Number *</label>
+                <input type="tel" id="account-phone" required autocomplete="tel">
+              </div>
+              <div class="form-group">
+                <label for="account-city">Location (Area, City) *</label>
+                <input type="text" id="account-city" required autocomplete="address-level2">
+              </div>
+            </div>
+            <div class="form-actions">
+              <button type="submit" class="btn btn-secondary">Save account details</button>
+            </div>
+            <div id="account-details-feedback" class="feedback-msg"></div>
+          </form>
           <div class="profile-footer">
             <button type="button" class="btn btn-secondary" id="logout-btn">Log Out</button>
           </div>
         </div>
+        <section class="my-donor-section" id="my-donor-section" hidden>
+          <div class="section-header-row">
+            <div>
+              <h3>My Donor Profile</h3>
+              <p class="section-desc">Your donor listing status is shown here. Use Become a Donor to submit or unsubmit it.</p>
+            </div>
+          </div>
+          <div id="my-donor-profile-content"></div>
+          <div id="my-donor-feedback" class="feedback-msg"></div>
+        </section>
+        <section class="my-donor-section my-request-section" id="my-request-section" hidden>
+          <div class="section-header-row">
+            <div>
+              <h3>My Blood Requests</h3>
+              <p class="section-desc">Only requests submitted by this signed-in account appear here. You can edit, fulfill, or delete your own requests.</p>
+            </div>
+          </div>
+          <div id="my-request-list"></div>
+          <div id="my-requests-feedback" class="feedback-msg"></div>
+        </section>
         <div id="profile-feedback" class="feedback-msg"></div>
       </div>
     </section>
@@ -226,53 +317,31 @@
     <!-- SECTION 3: Volunteer Donors Management -->
     <div class="grid-two-columns page-view-wrapper">
       <section class="card" data-page-view="register-donor" hidden>
-        <h2>Register Volunteer Blood Donor</h2>
-        <p class="section-desc">Add a volunteer donor with blood group and typed city or area. <em>(Distinct from user account login)</em>.</p>
+        <h2 id="donor-section-title">Register Volunteer Blood Donor</h2>
+        <p class="section-desc" id="donor-section-desc">Your saved account information will fill in automatically.</p>
         
-        <form id="donor-form">
-          <div class="form-group">
-            <label for="donor-name">Donor Full Name *</label>
-            <input type="text" id="donor-name" placeholder="e.g. Nusrat Jahan" required>
+        <p id="donor-login-required" class="profile-login-required">Please <a href="#sign-in">sign in</a> or <a href="#create-account">create an account</a> before submitting donor information.</p>
+        <form id="donor-form" hidden>
+          <div class="donor-account-summary" aria-live="polite">
+            <div><span>Name</span><strong id="donor-summary-name">—</strong></div>
+            <div><span>Blood group</span><strong id="donor-summary-blood-group">—</strong></div>
+            <div class="donor-summary-email"><span>Email address</span><strong id="donor-summary-email">—</strong></div>
+            <div><span>Phone number</span><strong id="donor-summary-phone">—</strong></div>
+            <div><span>Location</span><strong id="donor-summary-city">—</strong></div>
           </div>
-
-          <div class="form-group">
-            <label for="donor-email">Donor Email Address *</label>
-            <input type="email" id="donor-email" placeholder="e.g. nusrat@example.com" required>
-          </div>
-
-          <div class="form-group">
-            <label for="donor-phone">Contact Phone Number *</label>
-            <input type="text" id="donor-phone" placeholder="e.g. +8801819000000" required>
-          </div>
-
-          <div class="form-group">
-            <label for="donor-blood-group">Blood Group *</label>
-            <select id="donor-blood-group" required>
-              <option value="">-- Select Blood Group --</option>
-              <option value="A+">A+</option>
-              <option value="A-">A-</option>
-              <option value="B+">B+</option>
-              <option value="B-">B-</option>
-              <option value="AB+">AB+</option>
-              <option value="AB-">AB-</option>
-              <option value="O+">O+</option>
-              <option value="O-">O-</option>
-            </select>
-          </div>
-
-          <div class="form-group">
-            <label for="donor-city">Location (Area, City) *</label>
-            <input type="text" id="donor-city" placeholder="e.g. Dhanmondi, Dhaka" required>
-          </div>
-
-          <div class="form-group checkbox-group">
-            <label>
-              <input type="checkbox" id="donor-availability" checked>
-              Currently available to donate
+          <p id="donor-profile-incomplete" class="profile-login-required" hidden>
+            Add your blood group, phone number, and location in My Account before submitting.
+          </p>
+          <div class="form-group checkbox-group donor-ready-check">
+            <label for="donor-availability">
+              <input type="checkbox" id="donor-availability">
+              Are you ready for blood donation?
             </label>
           </div>
-
-          <button type="submit" class="btn btn-success" id="donor-submit-btn">Register Volunteer Donor</button>
+          <div class="form-actions donor-submit-actions">
+            <button type="submit" class="btn btn-success" id="donor-submit-btn">Submit</button>
+            <button type="button" class="btn btn-secondary" id="donor-unsubmit-btn">Unsubmit</button>
+          </div>
           <div id="donor-form-feedback" class="feedback-msg"></div>
         </form>
       </section>
@@ -282,8 +351,24 @@
           <h2>Registered Donors</h2>
           <button id="refresh-donors-btn" class="btn btn-secondary btn-sm">Refresh List</button>
         </div>
-        <p class="section-desc">Donation dates are recorded here. The 120-day reminder is an educational prompt, not medical clearance.</p>
+        <p class="section-desc">Only submitted donors appear here. Unsubmitting removes your information from this directory.</p>
 
+        <div class="table-toolbar donor-directory-toolbar">
+          <div class="toolbar-item donor-search-item">
+            <label for="donor-directory-search">Search donors</label>
+            <input type="search" id="donor-directory-search" placeholder="Name, blood group, or city">
+          </div>
+          <div class="toolbar-item">
+            <label for="donor-directory-blood-group">Blood group</label>
+            <select id="donor-directory-blood-group">
+              <option value="">All blood groups</option>
+              <option value="A+">A+</option><option value="A-">A-</option>
+              <option value="B+">B+</option><option value="B-">B-</option>
+              <option value="AB+">AB+</option><option value="AB-">AB-</option>
+              <option value="O+">O+</option><option value="O-">O-</option>
+            </select>
+          </div>
+        </div>
         <div class="table-container scrollable-table">
           <table class="data-table" id="donors-table">
             <thead>
@@ -293,37 +378,18 @@
                 <th>Location</th>
                 <th>Contact</th>
                 <th>Status</th>
-                <th>Donation History</th>
-                <th>Next Reminder</th>
-                <th>Actions</th>
               </tr>
             </thead>
             <tbody id="donors-tbody">
               <tr>
-                <td colspan="8" class="text-center text-muted">Loading donors...</td>
+                <td colspan="5" class="text-center text-muted">Loading donors...</td>
               </tr>
             </tbody>
           </table>
         </div>
+        <div id="donor-list-feedback" class="feedback-msg"></div>
 
-        <form id="donation-record-form" class="donation-record-form" hidden>
-          <h3>Record a Donation</h3>
-          <input type="hidden" id="donation-donor-id">
-          <p id="donation-donor-name" class="section-desc"></p>
-          <div class="form-group">
-            <label for="donation-date">Donation Date *</label>
-            <input type="date" id="donation-date" required>
-          </div>
-          <div class="form-group">
-            <label for="donation-location">Hospital / Donation Location</label>
-            <input type="text" id="donation-location" placeholder="Optional">
-          </div>
-          <div class="form-actions">
-            <button type="submit" class="btn btn-primary">Save Donation</button>
-            <button type="button" id="cancel-donation-btn" class="btn btn-secondary">Close</button>
-          </div>
-          <div id="donation-record-feedback" class="feedback-msg"></div>
-        </form>
+
       </section>
     </div>
 
@@ -440,6 +506,7 @@
             </tbody>
           </table>
         </div>
+        <div id="request-list-feedback" class="feedback-msg"></div>
 
         <form id="request-edit-form" class="request-edit-form" hidden>
           <h3>Edit Blood Request</h3>
@@ -491,6 +558,6 @@
     <p>LifeLink helps connect volunteer donors with people in need. For urgent care, contact a hospital directly.</p>
   </footer>
 
-  <script src="/static/app.js?v=auth-nav-20261116"></script>
+  <script src="/static/app.js?v=profile-picture-edit-20261202"></script>
 </body>
 </html>

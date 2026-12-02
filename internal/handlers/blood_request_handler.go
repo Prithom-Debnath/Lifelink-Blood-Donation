@@ -44,8 +44,21 @@ func (h *BloodRequestHandler) CreateBloodRequest(c *gin.Context) {
 		})
 		return
 	}
-	if owner, ok := c.Get("userID"); ok {
-		req.OwnerUserID, _ = owner.(string)
+	ownerValue, exists := c.Get("userID")
+	ownerID, validOwner := ownerValue.(string)
+	if !exists || !validOwner || strings.TrimSpace(ownerID) == "" {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "Sign in before submitting a blood request"})
+		return
+	}
+	req.OwnerUserID = strings.TrimSpace(ownerID)
+	requestedStatus := strings.ToLower(strings.TrimSpace(req.Status))
+	if requestedStatus != "" && !models.IsValidStatus(requestedStatus) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid status: must be one of open or fulfilled"})
+		return
+	}
+	if requestedStatus == models.StatusFulfilled {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "new blood requests must start as open"})
+		return
 	}
 	req.Status = models.StatusOpen
 
@@ -181,7 +194,34 @@ func (h *BloodRequestHandler) ListBloodRequests(c *gin.Context) {
 		})
 	}
 
+	for i := range requests {
+		requests[i].OwnerUserID = ""
+	}
 	c.JSON(http.StatusOK, requests)
+}
+
+// ListMyBloodRequests returns requests submitted by the authenticated account only.
+func (h *BloodRequestHandler) ListMyBloodRequests(c *gin.Context) {
+	ownerValue, exists := c.Get("userID")
+	ownerID, validOwner := ownerValue.(string)
+	if !exists || !validOwner || strings.TrimSpace(ownerID) == "" {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "Sign in to view your blood requests"})
+		return
+	}
+
+	requests, err := h.repo.List(c.Request.Context())
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to retrieve your blood requests"})
+		return
+	}
+
+	mine := make([]models.BloodRequest, 0)
+	for _, request := range requests {
+		if request.OwnerUserID == ownerID {
+			mine = append(mine, request)
+		}
+	}
+	c.JSON(http.StatusOK, mine)
 }
 
 // ListRequests is an alias for ListBloodRequests.
@@ -213,6 +253,7 @@ func (h *BloodRequestHandler) GetBloodRequestByID(c *gin.Context) {
 		return
 	}
 
+	req.OwnerUserID = ""
 	c.JSON(http.StatusOK, req)
 }
 
