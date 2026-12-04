@@ -1755,6 +1755,9 @@ document.addEventListener('DOMContentLoaded', () => {
   document.getElementById('account-details-form').addEventListener('submit', handleAccountDetailsSubmit);
   document.getElementById('save-profile-picture-btn').addEventListener('click', handleProfilePictureSave);
   document.getElementById('logout-btn').addEventListener('click', handleLogout);
+  document.getElementById('delete-account-btn')?.addEventListener('click', () => toggleDeleteAccountPanel(true));
+  document.getElementById('cancel-delete-account-btn')?.addEventListener('click', () => toggleDeleteAccountPanel(false));
+  document.getElementById('delete-account-panel')?.addEventListener('submit', handleDeleteAccountSubmit);
   document.getElementById('header-auth-btn').addEventListener('click', handleHeaderAuthClick);
 
   // Bind Donor, Request, and Match forms
