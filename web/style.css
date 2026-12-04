@@ -2589,3 +2589,8 @@ body[data-theme="dark"] .danger-zone-panel {
   border-color: #7f1d1d;
   color: #fecaca;
 }
+
+.auth-status-indicator { background: #f8fafc; border: 1px solid #cbd5e1; color: #0f172a; }
+.auth-status-indicator strong { color: #0f172a; }
+body[data-theme="dark"] .auth-status-indicator { background: #1e293b; border-color: #475569; color: #e2e8f0; }
+body[data-theme="dark"] .auth-status-indicator strong { color: #f8fafc; }
