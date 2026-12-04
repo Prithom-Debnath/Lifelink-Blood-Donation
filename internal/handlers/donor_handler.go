@@ -137,7 +137,9 @@ func (h *DonorHandler) SetMyDonorAvailability(c *gin.Context) {
 	}
 
 	var request struct {
-		Availability *bool `json:"availability"`
+		Availability *bool    `json:"availability"`
+		Latitude     *float64 `json:"latitude"`
+		Longitude    *float64 `json:"longitude"`
 	}
 	if err := c.ShouldBindJSON(&request); err != nil || request.Availability == nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Choose whether to submit or unsubmit your donor listing"})
@@ -173,9 +175,14 @@ func (h *DonorHandler) SetMyDonorAvailability(c *gin.Context) {
 	}
 
 	if *request.Availability {
+		lat, lng := request.Latitude, request.Longitude
+		if lat == nil && lng == nil && len(owned) > 0 {
+			lat, lng = owned[0].Latitude, owned[0].Longitude
+		}
 		donor := models.Donor{
 			OwnerUserID: ownerID, Name: user.Name, Email: user.Email, Phone: user.Phone,
-			BloodGroup: user.BloodGroup, City: user.City, ProfileImage: user.ProfileImage, Availability: true,
+			BloodGroup: user.BloodGroup, City: user.City, ProfileImage: user.ProfileImage,
+			Latitude: lat, Longitude: lng, Availability: true,
 		}
 		if err := donor.Validate(); err != nil {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "Complete your account name, email, phone, blood group, and location first"})

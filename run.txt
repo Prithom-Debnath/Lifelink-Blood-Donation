@@ -1,0 +1,5 @@
+Get-NetTCPConnection -LocalPort 8081 -State Listen -ErrorAction SilentlyContinue | ForEach-Object { Stop-Process -Id $_.OwningProcess -Force }; cd (Get-ChildItem "D:\Project\250 Final Project" -Filter go.mod -Recurse | Select-Object -First 1).DirectoryName; go run ./cmd/server
+
+
+
+http://localhost:8081

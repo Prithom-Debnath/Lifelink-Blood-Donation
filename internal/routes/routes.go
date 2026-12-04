@@ -48,6 +48,10 @@ func SetupRouter(
 	{
 		api.GET("/health", handlers.HealthCheck)
 
+		// Live network statistics endpoint
+		statsHandler := handlers.NewStatsHandler(donorRepo, requestRepo)
+		api.GET("/stats", statsHandler.GetStats)
+
 		// Register user authentication and profile endpoints if a repository is provided
 		if userRepo != nil {
 			authHandler := handlers.NewAuthHandler(userRepo, cfg)
@@ -86,13 +90,14 @@ func SetupRouter(
 				Password: cfg.SMTPPassword,
 				From:     cfg.SMTPFrom,
 			})
-			requestHandler := handlers.NewBloodRequestHandler(requestRepo, donorRepo, emailNotifier)
+			requestHandler := handlers.NewBloodRequestHandler(requestRepo, donorRepo, emailNotifier).WithUserRepo(userRepo)
 			api.POST("/requests", authRequired, requestHandler.CreateBloodRequest)
 			api.GET("/requests", requestHandler.ListBloodRequests)
 			api.GET("/requests/mine", authRequired, requestHandler.ListMyBloodRequests)
 			api.GET("/requests/:id", requestHandler.GetBloodRequestByID)
 			api.PUT("/requests/:id", authRequired, requestHandler.UpdateBloodRequest)
 			api.PATCH("/requests/:id/status", authRequired, requestHandler.UpdateBloodRequestStatus)
+			api.POST("/requests/:id/offers", authRequired, requestHandler.OfferToDonate)
 			api.DELETE("/requests/:id", authRequired, requestHandler.DeleteBloodRequest)
 		}
 	}

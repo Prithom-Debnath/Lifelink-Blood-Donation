@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"net/url"
 	"time"
 
 	"lifelink/internal/config"
@@ -19,10 +20,23 @@ type DB struct {
 	Database *mongo.Database
 }
 
+// sanitizeMongoURI masks any password present in a MongoDB URI before logging.
+func sanitizeMongoURI(raw string) string {
+	parsed, err := url.Parse(raw)
+	if err != nil || parsed.User == nil {
+		return raw
+	}
+	if _, hasPassword := parsed.User.Password(); hasPassword {
+		parsed.User = url.UserPassword(parsed.User.Username(), "REDACTED")
+	}
+	return parsed.String()
+}
+
 // Connect initializes the MongoDB client, sets a timeout, and verifies reachability with Ping.
 // It fails clearly with an informative error if the database server cannot be reached.
 func Connect(cfg *config.Config) (*DB, error) {
-	log.Printf("Connecting to MongoDB at %s...", cfg.MongoURI)
+	safeURI := sanitizeMongoURI(cfg.MongoURI)
+	log.Printf("Connecting to MongoDB at %s...", safeURI)
 
 	// Set a 5-second server selection timeout to avoid hanging indefinitely if MongoDB is offline
 	clientOptions := options.Client().
@@ -41,10 +55,10 @@ func Connect(cfg *config.Config) (*DB, error) {
 	if err := client.Ping(pingCtx, readpref.Primary()); err != nil {
 		// Clean up the client resources if the ping fails
 		_ = client.Disconnect(context.Background())
-		return nil, fmt.Errorf("failed to ping MongoDB at %s: %w", cfg.MongoURI, err)
+		return nil, fmt.Errorf("failed to ping MongoDB at %s: %w", safeURI, err)
 	}
 
-	log.Printf("Successfully connected to MongoDB database '%s' at %s", cfg.MongoDBName, cfg.MongoURI)
+	log.Printf("Successfully connected to MongoDB database '%s' at %s", cfg.MongoDBName, safeURI)
 
 	return &DB{
 		Client:   client,

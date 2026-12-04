@@ -4,7 +4,8 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>LifeLink — Find and Offer Blood Donors</title>
-  <link rel="stylesheet" href="/static/style.css?v=profile-picture-edit-20261202">
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="">
+  <link rel="stylesheet" href="/static/style.css?v=lifelink-upgrades-20261205b">
 </head>
 <body>
   <header class="app-header">
@@ -14,6 +15,7 @@
         <p class="subtitle">Connecting local blood donors with people who need help.</p>
       </div>
       <div class="header-auth" id="header-auth-bar">
+        <button type="button" class="btn btn-sm btn-outline theme-toggle-btn" id="theme-toggle-btn" aria-label="Toggle dark or light mode">🌙 Dark</button>
         <span class="auth-status-indicator" id="header-user-status" hidden></span>
         <button type="button" class="btn btn-sm btn-outline" id="header-auth-btn">Sign In</button>
       </div>
@@ -50,6 +52,45 @@
           <a href="#submit-request">Create a blood request <span aria-hidden="true">→</span></a>
         </div>
       </aside>
+    </section>
+    <!-- LIVE NETWORK STATS DASHBOARD -->
+    <section class="card stats-dashboard-card" id="stats-dashboard-section" data-page-view="find-donors">
+      <div class="section-header-row">
+        <div>
+          <h2>Live Blood Network Snapshot</h2>
+          <p class="section-desc">Real-time volunteer supply, active emergency requests, and donor pledges.</p>
+        </div>
+        <button type="button" class="btn btn-secondary btn-sm" id="refresh-stats-btn">Refresh</button>
+      </div>
+      <div class="stats-kpi-grid" id="stats-kpi-grid">
+        <div class="stat-tile">
+          <span class="stat-label">Available Donors</span>
+          <strong class="stat-value" id="stat-available-donors">—</strong>
+          <small class="stat-sub" id="stat-eligible-sub">Loading…</small>
+        </div>
+        <div class="stat-tile">
+          <span class="stat-label">Open Requests</span>
+          <strong class="stat-value" id="stat-open-requests">—</strong>
+          <small class="stat-sub" id="stat-critical-sub">Loading…</small>
+        </div>
+        <div class="stat-tile">
+          <span class="stat-label">Donor Pledges</span>
+          <strong class="stat-value" id="stat-total-offers">—</strong>
+          <small class="stat-sub">Offers sent to patients</small>
+        </div>
+        <div class="stat-tile">
+          <span class="stat-label">Fulfilled Requests</span>
+          <strong class="stat-value" id="stat-fulfilled-requests">—</strong>
+          <small class="stat-sub">Completed blood requests</small>
+        </div>
+      </div>
+      <div class="blood-supply-panel">
+        <div class="blood-supply-header">
+          <span>Available Donors by Blood Group</span>
+          <small class="text-muted">Highlights scarce groups (0 available)</small>
+        </div>
+        <div class="blood-supply-grid" id="stats-blood-grid"></div>
+      </div>
     </section>
     <!-- SECTION 1: User Account Portal (Registration, Login, Profile) -->
     <section class="card auth-section" id="auth-section" data-page-view="account" hidden>
@@ -275,14 +316,40 @@
           <div class="form-group">
             <label for="match-city">Area or city <span class="optional-mark">(optional)</span></label>
             <input type="text" id="match-city" placeholder="e.g. Dhanmondi or Dhaka" autocomplete="address-level2">
-            <small class="form-help">Leave this blank to search all listed locations.</small>
+            <small class="form-help">Leave blank to search all listed locations, or use GPS below.</small>
+          </div>
+
+          <div class="form-group" style="max-width: 160px;">
+            <label for="match-radius">GPS Radius</label>
+            <select id="match-radius">
+              <option value="5">5 km</option>
+              <option value="10">10 km</option>
+              <option value="25" selected>25 km</option>
+              <option value="50">50 km</option>
+            </select>
           </div>
 
           <div class="form-group form-actions">
             <button type="submit" class="btn btn-primary" id="find-matches-btn">Find donors</button>
           </div>
         </div>
+        <div class="match-extra-controls">
+          <div class="gps-control-group">
+            <button type="button" class="btn btn-secondary btn-sm" id="match-use-location-btn">📍 Use My Location</button>
+            <button type="button" class="btn btn-outline btn-sm" id="match-clear-location-btn" hidden>Clear GPS</button>
+            <span class="gps-status-text" id="match-gps-status">GPS off (text location search)</span>
+          </div>
+          <label class="cooldown-toggle-label" for="match-include-resting">
+            <input type="checkbox" id="match-include-resting">
+            Include donors in 120-day rest period
+          </label>
+        </div>
       </form>
+
+      <div class="map-panel" id="match-map-panel">
+        <div id="match-map" class="leaflet-map-box" aria-label="Interactive donor distance map"></div>
+        <small class="map-caption" id="match-map-caption">Interactive OpenStreetMap view — donors with saved GPS pins appear as markers.</small>
+      </div>
 
       <div id="match-feedback" class="feedback-msg" role="status" aria-live="polite"></div>
 
@@ -337,6 +404,10 @@
               <input type="checkbox" id="donor-availability">
               Are you ready for blood donation?
             </label>
+          </div>
+          <div class="gps-pin-row">
+            <button type="button" class="btn btn-secondary btn-sm" id="donor-use-location-btn">📍 Pin My Location for Nearby Map Search</button>
+            <span class="gps-status-text" id="donor-gps-status">Optional — helps nearby patients see your distance in km</span>
           </div>
           <div class="form-actions donor-submit-actions">
             <button type="submit" class="btn btn-success" id="donor-submit-btn">Submit</button>
@@ -422,6 +493,22 @@
             </div>
 
             <div class="form-group">
+              <label for="req-bags">Blood Bags Needed *</label>
+              <select id="req-bags" required>
+                <option value="1" selected>1 bag</option>
+                <option value="2">2 bags</option>
+                <option value="3">3 bags</option>
+                <option value="4">4 bags</option>
+                <option value="5">5 bags</option>
+                <option value="6">6 bags</option>
+                <option value="7">7 bags</option>
+                <option value="8">8 bags</option>
+                <option value="9">9 bags</option>
+                <option value="10">10 bags</option>
+              </select>
+            </div>
+
+            <div class="form-group">
               <label for="req-urgency">Urgency Level *</label>
               <select id="req-urgency" required>
                 <option value="normal" selected>Normal</option>
@@ -446,6 +533,10 @@
             <input type="text" id="req-contact-phone" placeholder="e.g. +8801711223344" required>
           </div>
 
+          <div class="gps-pin-row">
+            <button type="button" class="btn btn-secondary btn-sm" id="req-use-location-btn">📍 Pin Hospital / My Location (optional)</button>
+            <span class="gps-status-text" id="req-gps-status">No GPS coordinates attached</span>
+          </div>
           <button type="submit" class="btn btn-danger" id="req-submit-btn">Submit Request</button>
           <div id="request-form-feedback" class="feedback-msg"></div>
         </form>
@@ -526,6 +617,21 @@
               </select>
             </div>
             <div class="form-group">
+              <label for="edit-bags">Blood Bags Needed *</label>
+              <select id="edit-bags" required>
+                <option value="1">1 bag</option>
+                <option value="2">2 bags</option>
+                <option value="3">3 bags</option>
+                <option value="4">4 bags</option>
+                <option value="5">5 bags</option>
+                <option value="6">6 bags</option>
+                <option value="7">7 bags</option>
+                <option value="8">8 bags</option>
+                <option value="9">9 bags</option>
+                <option value="10">10 bags</option>
+              </select>
+            </div>
+            <div class="form-group">
               <label for="edit-urgency">Urgency *</label>
               <select id="edit-urgency" required>
                 <option value="normal">Normal</option><option value="urgent">Urgent</option><option value="critical">Critical</option>
@@ -558,6 +664,7 @@
     <p>LifeLink helps connect volunteer donors with people in need. For urgent care, contact a hospital directly.</p>
   </footer>
 
-  <script src="/static/app.js?v=profile-picture-edit-20261202"></script>
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
+  <script src="/static/app.js?v=lifelink-upgrades-20261205b"></script>
 </body>
 </html>

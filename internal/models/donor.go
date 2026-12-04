@@ -3,6 +3,7 @@ package models
 import (
 	"encoding/json"
 	"errors"
+	"math"
 	"strings"
 	"time"
 
@@ -21,21 +22,56 @@ type DonationRecord struct {
 
 // Donor represents a blood donor document stored in MongoDB.
 type Donor struct {
-	ID              bson.ObjectID    `bson:"_id,omitempty" json:"id"`
-	OwnerUserID     string           `bson:"owner_user_id,omitempty" json:"owner_user_id,omitempty"`
-	Name            string           `bson:"name" json:"name"`
-	Email           string           `bson:"email" json:"email"`
-	Phone           string           `bson:"phone" json:"phone"`
-	BloodGroup      string           `bson:"blood_group" json:"blood_group"`
-	City            string           `bson:"city" json:"city"`
-	ProfileImage    string           `bson:"profile_image,omitempty" json:"profile_image,omitempty"`
-	Availability    bool             `bson:"availability" json:"availability"`
-	Latitude        *float64         `bson:"latitude,omitempty" json:"latitude,omitempty"`
-	Longitude       *float64         `bson:"longitude,omitempty" json:"longitude,omitempty"`
-	DistanceKm      *float64         `bson:"-" json:"distance_km,omitempty"`
-	DonationHistory []DonationRecord `bson:"donation_history,omitempty" json:"donation_history,omitempty"`
-	CreatedAt       time.Time        `bson:"created_at" json:"created_at"`
-	UpdatedAt       time.Time        `bson:"updated_at" json:"updated_at"`
+	ID               bson.ObjectID    `bson:"_id,omitempty" json:"id"`
+	OwnerUserID      string           `bson:"owner_user_id,omitempty" json:"owner_user_id,omitempty"`
+	Name             string           `bson:"name" json:"name"`
+	Email            string           `bson:"email" json:"email"`
+	Phone            string           `bson:"phone" json:"phone"`
+	BloodGroup       string           `bson:"blood_group" json:"blood_group"`
+	City             string           `bson:"city" json:"city"`
+	ProfileImage     string           `bson:"profile_image,omitempty" json:"profile_image,omitempty"`
+	Availability     bool             `bson:"availability" json:"availability"`
+	Latitude         *float64         `bson:"latitude,omitempty" json:"latitude,omitempty"`
+	Longitude        *float64         `bson:"longitude,omitempty" json:"longitude,omitempty"`
+	DistanceKm       *float64         `bson:"-" json:"distance_km,omitempty"`
+	CooldownActive   bool             `bson:"-" json:"cooldown_active,omitempty"`
+	NextEligibleDate string           `bson:"-" json:"next_eligible_date,omitempty"`
+	DaysUntilReady   int              `bson:"-" json:"days_until_ready,omitempty"`
+	DonationHistory  []DonationRecord `bson:"donation_history,omitempty" json:"donation_history,omitempty"`
+	CreatedAt        time.Time        `bson:"created_at" json:"created_at"`
+	UpdatedAt        time.Time        `bson:"updated_at" json:"updated_at"`
+}
+
+// CooldownStatus checks the donor's most recent recorded donation against the 120-day reminder interval.
+// Returns whether the donor is still within the cooldown period, the next eligible date, and days remaining.
+func (d *Donor) CooldownStatus(now time.Time) (bool, time.Time, int) {
+	if len(d.DonationHistory) == 0 {
+		return false, time.Time{}, 0
+	}
+
+	latest := d.DonationHistory[0].DonationDate.UTC()
+	for _, record := range d.DonationHistory[1:] {
+		if record.DonationDate.UTC().After(latest) {
+			latest = record.DonationDate.UTC()
+		}
+	}
+	if latest.IsZero() {
+		return false, time.Time{}, 0
+	}
+
+	nextEligible := latest.AddDate(0, 0, DonationReminderIntervalDays)
+	today := time.Date(now.UTC().Year(), now.UTC().Month(), now.UTC().Day(), 0, 0, 0, 0, time.UTC)
+	eligibleDay := time.Date(nextEligible.Year(), nextEligible.Month(), nextEligible.Day(), 0, 0, 0, 0, time.UTC)
+
+	if today.Before(eligibleDay) {
+		days := int(math.Ceil(eligibleDay.Sub(today).Hours() / 24))
+		if days < 1 {
+			days = 1
+		}
+		return true, eligibleDay, days
+	}
+
+	return false, eligibleDay, 0
 }
 
 // UnmarshalJSON provides flexible deserialization accepting either snake_case (blood_group)

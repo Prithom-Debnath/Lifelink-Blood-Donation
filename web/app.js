@@ -10,11 +10,41 @@
  */
 
 const TOKEN_KEY = 'lifelink_jwt_token';
+const THEME_KEY = 'lifelink_theme';
+
+function applyTheme(theme) {
+  const mode = theme === 'dark' ? 'dark' : 'light';
+  document.body.setAttribute('data-theme', mode);
+  localStorage.setItem(THEME_KEY, mode);
+  const btn = document.getElementById('theme-toggle-btn');
+  if (btn) {
+    btn.textContent = mode === 'dark' ? '☀️ Light' : '🌙 Dark';
+    btn.setAttribute('aria-pressed', String(mode === 'dark'));
+  }
+}
+
+function initThemeToggle() {
+  const saved = localStorage.getItem(THEME_KEY);
+  const prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+  applyTheme(saved || (prefersDark ? 'dark' : 'light'));
+  const btn = document.getElementById('theme-toggle-btn');
+  if (btn) {
+    btn.addEventListener('click', () => {
+      const current = document.body.getAttribute('data-theme') === 'dark' ? 'dark' : 'light';
+      applyTheme(current === 'dark' ? 'light' : 'dark');
+    });
+  }
+}
 let currentUser = null;
 let donorRecords = [];
 let requestRecords = [];
 let currentAppRoute = 'find-donors';
 let currentAppPage = 'find-donors';
+let matchSearchCoords = null;
+let donorPinCoords = null;
+let requestPinCoords = null;
+let matchMap = null;
+let matchMapLayer = null;
 
 // Helper: Escape HTML characters to prevent XSS when inserting dynamic text into the DOM
 function escapeHTML(str) {
@@ -122,6 +152,12 @@ function updateAppPageFromHash() {
 
   if (currentAppPage === 'account') {
     switchAuthTab(selectedLink.dataset.authTab || 'login', routeChanged && !pageChanged);
+  }
+  if (currentAppPage === 'find-donors') {
+    window.setTimeout(() => {
+      ensureMatchMap();
+      if (matchMap) matchMap.invalidateSize();
+    }, 60);
   }
 }
 function navigateToAppRoute(route) {
@@ -770,10 +806,11 @@ function renderMyBloodRequests(requests) {
       : '<button type="button" class="btn btn-danger btn-sm" data-request-action="delete" data-request-id="' + escapeHTML(request.id) + '">Delete request</button>';
     return '<article class="my-request-card">' +
       '<div class="my-donor-card-header"><div><h4>' + escapeHTML(request.patient_name) + '</h4>' +
-      '<p><span class="badge badge-blood">' + escapeHTML(request.blood_group) + '</span> · ' + escapeHTML(request.hospital) + ' · ' + escapeHTML(request.city) + '</p></div>' +
+      '<p><span class="badge badge-blood">' + escapeHTML(request.blood_group) + '</span> <span class="badge badge-bags">' + escapeHTML(Number(request.bags_needed || 1)) + ' bag' + (Number(request.bags_needed || 1) === 1 ? '' : 's') + '</span> · ' + escapeHTML(request.hospital) + ' · ' + escapeHTML(request.city) + '</p></div>' +
       '<div class="my-request-badges"><span class="badge badge-' + escapeHTML(urgency) + '">' + escapeHTML(urgency.toUpperCase()) + '</span> ' +
       '<span class="badge ' + (status === 'fulfilled' ? 'badge-fulfilled' : 'badge-open') + '">' + escapeHTML(status) + '</span></div></div>' +
       '<div class="my-donor-contact"><span>Contact: ' + escapeHTML(request.contact_phone) + '</span></div>' +
+      renderOffersMarkup(request.offers) +
       '<div class="donor-actions">' + actions + '</div></article>';
   }).join('');
 }
@@ -1046,12 +1083,13 @@ async function submitDonorAvailability(availability) {
     const res = await fetch('/api/donors/mine', {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + getToken() },
-      body: JSON.stringify({ availability }),
+      body: JSON.stringify(Object.assign({ availability }, donorPinCoords ? { latitude: donorPinCoords.lat, longitude: donorPinCoords.lng } : {})),
     });
     const data = await readAPIResponse(res, "Could not update donor submission.");
     if (!res.ok) throw new Error(data.error || 'Could not update donor submission.');
 
     await loadDonors();
+    loadStats();
     showFeedback(
       'donor-form-feedback',
       availability
@@ -1124,25 +1162,36 @@ async function loadBloodRequests() {
       else if (urgency === 'urgent') urgencyBadge = 'badge-urgent';
 
       const isOwner = currentUser && requestRecords.some((request) => request.id === r.id && request.owner_user_id === currentUser.id);
-      const actions = status === 'open' && isOwner ? `
-        <div class="request-actions">
+      const offers = Array.isArray(r.offers) ? r.offers : [];
+      const alreadyOffered = Boolean(currentUser && offers.some((o) => o.user_id === currentUser.id));
+      const offerBtn = status === 'open'
+        ? (alreadyOffered
+          ? '<span class="badge badge-offer-count">Offered ✓</span>'
+          : `<button type="button" class="btn btn-primary btn-sm" data-request-action="offer" data-request-id="${escapeHTML(r.id)}">Offer to Donate</button>`)
+        : '';
+      const ownerBtns = status === 'open' && isOwner ? `
           <button type="button" class="btn btn-secondary" data-request-action="edit" data-request-id="${escapeHTML(r.id)}">Edit</button>
           <button type="button" class="btn btn-success" data-request-action="fulfill" data-request-id="${escapeHTML(r.id)}">Fulfilled</button>
           <button type="button" class="btn btn-danger" data-request-action="delete" data-request-id="${escapeHTML(r.id)}">Delete</button>
-        </div>
       ` : (status === 'fulfilled' && isOwner
         ? `<button type="button" class="btn btn-danger" data-request-action="delete" data-request-id="${escapeHTML(r.id)}">Delete</button>`
-        : (status === 'open' ? '<span class="text-muted">Owner only</span>' : '<span class="text-muted">Closed</span>'));
+        : '');
+      const actions = `<div class="request-actions">${offerBtn}${ownerBtns || (status === 'fulfilled' ? '<span class="text-muted">Closed</span>' : '')}</div>`;
+      const offerBadge = offers.length > 0
+        ? `<span class="badge badge-offer-count">${offers.length} offer${offers.length === 1 ? '' : 's'}</span>`
+        : '';
 
       return `
         <tr>
-          <td><strong>${escapeHTML(r.patient_name)}</strong></td>
-          <td><span class="badge badge-blood">${escapeHTML(r.blood_group)}</span></td>
+          <td>
+            <strong>${escapeHTML(r.patient_name)}</strong> ${offerBadge}
+            ${renderOffersMarkup(offers)}
+          </td>
+          <td><span class="badge badge-blood">${escapeHTML(r.blood_group)}</span> <span class="badge badge-bags">${escapeHTML(Number(r.bags_needed || 1))} bag${Number(r.bags_needed || 1) === 1 ? '' : 's'}</span></td>
           <td><span class="badge ${urgencyBadge}">${escapeHTML(urgency.toUpperCase())}</span></td>
           <td>
             <div>${escapeHTML(r.hospital)}</div>
             <small class="text-muted">${escapeHTML(r.city)}</small>
-
           </td>
           <td>${escapeHTML(r.contact_phone)}</td>
           <td><span class="badge ${statusBadge}">${escapeHTML(status)}</span></td>
@@ -1166,11 +1215,16 @@ async function handleRequestSubmit(e) {
   const payload = {
     patient_name: document.getElementById('req-patient-name').value.trim(),
     blood_group: document.getElementById('req-blood-group').value,
+    bags_needed: Number(document.getElementById('req-bags').value || 1),
     urgency: document.getElementById('req-urgency').value,
     hospital: document.getElementById('req-hospital').value.trim(),
     city: document.getElementById('req-city').value.trim(),
     contact_phone: document.getElementById('req-contact-phone').value.trim(),
   };
+  if (requestPinCoords) {
+    payload.latitude = requestPinCoords.lat;
+    payload.longitude = requestPinCoords.lng;
+  }
 
   try {
     const res = await fetch('/api/requests', {
@@ -1196,8 +1250,13 @@ async function handleRequestSubmit(e) {
     showFeedback('request-form-feedback', successMessage, false);
     document.getElementById('request-form').reset();
     document.getElementById('req-urgency').value = 'normal';
+    if (document.getElementById('req-bags')) document.getElementById('req-bags').value = '1';
+    requestPinCoords = null;
+    const reqGpsEl = document.getElementById('req-gps-status');
+    if (reqGpsEl) reqGpsEl.textContent = 'No GPS coordinates attached';
 
     await loadBloodRequests();
+    loadStats();
   } catch (err) {
     showFeedback('request-form-feedback', `Network error: ${err.message}`, true);
   }
@@ -1209,6 +1268,10 @@ async function handleRequestTableAction(event) {
 
   const requestId = button.dataset.requestId;
   const action = button.dataset.requestAction;
+  if (action === 'offer') {
+    await handleOfferToDonate(requestId);
+    return;
+  }
   const ownedRequest = requestRecords.find((request) => request.id === requestId && currentUser && request.owner_user_id === currentUser.id);
   if (!currentUser || !getToken() || !ownedRequest) {
     const feedbackId = event.currentTarget.id === 'my-request-list' ? 'my-requests-feedback' : 'request-list-feedback';
@@ -1241,6 +1304,7 @@ async function handleRequestTableAction(event) {
       document.getElementById('edit-request-id').value = request.id;
       document.getElementById('edit-patient-name').value = request.patient_name || '';
       document.getElementById('edit-blood-group').value = request.blood_group || '';
+      document.getElementById('edit-bags').value = String(request.bags_needed || 1);
       document.getElementById('edit-urgency').value = request.urgency || 'normal';
       document.getElementById('edit-hospital').value = request.hospital || '';
       document.getElementById('edit-city').value = request.city || '';
@@ -1278,6 +1342,7 @@ async function handleRequestEditSubmit(event) {
   const payload = {
     patient_name: document.getElementById('edit-patient-name').value.trim(),
     blood_group: document.getElementById('edit-blood-group').value,
+    bags_needed: Number(document.getElementById('edit-bags').value || 1),
     urgency: document.getElementById('edit-urgency').value,
     hospital: document.getElementById('edit-hospital').value.trim(),
     city: document.getElementById('edit-city').value.trim(),
@@ -1309,11 +1374,200 @@ function closeRequestEditForm() {
 // 5. EMERGENCY DONOR COMPATIBILITY MATCHING SEARCH
 // -------------------------------------------------------------
 
+function renderOffersMarkup(offers) {
+  if (!Array.isArray(offers) || offers.length === 0) return '';
+  const items = offers.map((offer) => {
+    const phone = String(offer.phone || '').trim();
+    const phoneHref = phone.replace(/[^\d+]/g, '');
+    const phoneLink = phoneHref
+      ? `<a href="tel:${escapeHTML(phoneHref)}">${escapeHTML(phone)}</a>`
+      : escapeHTML(phone);
+    const noteText = offer.note ? ` — <em>${escapeHTML(offer.note)}</em>` : '';
+    return `<div class="request-offer-item"><strong>${escapeHTML(offer.name)}</strong> <span class="badge badge-blood">${escapeHTML(offer.blood_group)}</span> · ${phoneLink}${noteText}</div>`;
+  }).join('');
+  return `<div class="request-offers-box"><strong>Volunteer offers (${offers.length}):</strong>${items}</div>`;
+}
+
+async function handleOfferToDonate(requestId) {
+  if (!currentUser || !getToken()) {
+    showFeedback('request-list-feedback', 'Please sign in first to offer to donate.', true);
+    navigateToAppRoute('sign-in');
+    return;
+  }
+  const note = window.prompt('Add a short optional note for the requester (e.g., "Can reach within 30 mins"):');
+  if (note === null) return;
+
+  try {
+    const res = await fetch(`/api/requests/${encodeURIComponent(requestId)}/offers`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': 'Bearer ' + getToken(),
+      },
+      body: JSON.stringify({ note: note.trim() }),
+    });
+    const data = await readAPIResponse(res, 'Could not submit your offer.');
+    if (!res.ok) throw new Error(data.error || 'Could not submit your offer.');
+    showFeedback('request-list-feedback', data.message || 'Offer sent! Thank you for volunteering.', false);
+    await loadBloodRequests();
+    loadStats();
+  } catch (err) {
+    showFeedback('request-list-feedback', err.message || 'Could not submit your offer.', true);
+  }
+}
+
+async function loadStats() {
+  const bloodGrid = document.getElementById('stats-blood-grid');
+  if (!bloodGrid) return;
+  try {
+    const res = await fetch('/api/stats');
+    if (!res.ok) return;
+    const stats = await res.json();
+
+    const availEl = document.getElementById('stat-available-donors');
+    const eligSub = document.getElementById('stat-eligible-sub');
+    const openEl = document.getElementById('stat-open-requests');
+    const critSub = document.getElementById('stat-critical-sub');
+    const offersEl = document.getElementById('stat-total-offers');
+    const fulfEl = document.getElementById('stat-fulfilled-requests');
+
+    if (availEl) availEl.textContent = String(stats.available_donors ?? 0);
+    if (eligSub) {
+      eligSub.textContent = `${stats.eligible_donors ?? 0} ready · ${stats.resting_donors ?? 0} resting`;
+    }
+    if (openEl) openEl.textContent = String(stats.open_requests ?? 0);
+    if (critSub) {
+      critSub.textContent = `${stats.critical_open_requests ?? 0} critical · ${stats.urgent_open_requests ?? 0} urgent`;
+    }
+    if (offersEl) offersEl.textContent = String(stats.total_offers ?? 0);
+    if (fulfEl) fulfEl.textContent = String(stats.fulfilled_requests ?? 0);
+
+    const groups = ['A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-'];
+    const counts = stats.blood_group_counts || {};
+    const maxCount = Math.max(1, ...groups.map((g) => Number(counts[g] || 0)));
+
+    bloodGrid.innerHTML = groups.map((group) => {
+      const count = Number(counts[group] || 0);
+      const pct = Math.round((count / maxCount) * 100);
+      const lowClass = count === 0 ? ' supply-low' : '';
+      return `
+        <div class="supply-chip${lowClass}">
+          <div class="supply-chip-top">
+            <span>${escapeHTML(group)}</span>
+            <span>${count}</span>
+          </div>
+          <div class="supply-bar-track">
+            <div class="supply-bar-fill" style="width: ${pct}%"></div>
+          </div>
+        </div>
+      `;
+    }).join('');
+  } catch (err) {
+    console.warn('Could not load network stats:', err);
+  }
+}
+
+function ensureMatchMap() {
+  const mapEl = document.getElementById('match-map');
+  if (!mapEl || typeof window.L === 'undefined') return null;
+  if (!matchMap) {
+    matchMap = window.L.map(mapEl).setView([23.8103, 90.4125], 7);
+    window.L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      maxZoom: 18,
+      attribution: '&copy; OpenStreetMap contributors',
+    }).addTo(matchMap);
+    matchMapLayer = window.L.layerGroup().addTo(matchMap);
+  }
+  return matchMap;
+}
+
+function updateMatchMapMarkers(donors, searchCoords, radiusKm) {
+  const map = ensureMatchMap();
+  const caption = document.getElementById('match-map-caption');
+  if (!map || !matchMapLayer) return;
+  matchMapLayer.clearLayers();
+
+  const bounds = [];
+  if (searchCoords) {
+    window.L.circleMarker([searchCoords.lat, searchCoords.lng], {
+      radius: 8,
+      color: '#1d4ed8',
+      fillColor: '#3b82f6',
+      fillOpacity: 0.9,
+    }).bindPopup('<strong>Your search location</strong>').addTo(matchMapLayer);
+
+    window.L.circle([searchCoords.lat, searchCoords.lng], {
+      radius: Number(radiusKm || 25) * 1000,
+      color: '#2563eb',
+      fillColor: '#93c5fd',
+      fillOpacity: 0.12,
+      weight: 1.5,
+    }).addTo(matchMapLayer);
+    bounds.push([searchCoords.lat, searchCoords.lng]);
+  }
+
+  let plotted = 0;
+  (donors || []).forEach((d) => {
+    if (typeof d.latitude !== 'number' || typeof d.longitude !== 'number') return;
+    plotted += 1;
+    const distLine = typeof d.distance_km === 'number' ? `<br>${d.distance_km} km away` : '';
+    const statusLine = d.cooldown_active ? `<br>Resting (${d.days_until_ready}d left)` : '<br>Ready to donate';
+    const phone = String(d.phone || '').trim();
+    const phoneHref = phone.replace(/[^\d+]/g, '');
+    const callHtml = phoneHref ? `<br><a href="tel:${escapeHTML(phoneHref)}">Call ${escapeHTML(phone)}</a>` : '';
+    window.L.circleMarker([d.latitude, d.longitude], {
+      radius: 8,
+      color: d.cooldown_active ? '#b45309' : '#991b1b',
+      fillColor: d.cooldown_active ? '#f59e0b' : '#dc2626',
+      fillOpacity: 0.9,
+    }).bindPopup(
+      `<strong>${escapeHTML(d.name)}</strong> (${escapeHTML(d.blood_group)})<br>${escapeHTML(d.city)}${distLine}${statusLine}${callHtml}`
+    ).addTo(matchMapLayer);
+    bounds.push([d.latitude, d.longitude]);
+  });
+
+  if (bounds.length === 1) {
+    map.setView(bounds[0], 12);
+  } else if (bounds.length > 1) {
+    map.fitBounds(bounds, { padding: [30, 30], maxZoom: 13 });
+  }
+  if (caption) {
+    caption.textContent = plotted > 0
+      ? `Showing ${plotted} donor pin${plotted === 1 ? '' : 's'} on OpenStreetMap.`
+      : 'No matched donors have GPS pins saved yet — donors can add a pin under Become a Donor.';
+  }
+}
+
+function captureBrowserLocation(onSuccess, statusElementId) {
+  const statusEl = document.getElementById(statusElementId);
+  if (!navigator.geolocation) {
+    if (statusEl) statusEl.textContent = 'Geolocation is not supported by this browser.';
+    return;
+  }
+  if (statusEl) statusEl.textContent = 'Detecting your GPS location…';
+  navigator.geolocation.getCurrentPosition(
+    (pos) => {
+      const coords = {
+        lat: Number(pos.coords.latitude.toFixed(5)),
+        lng: Number(pos.coords.longitude.toFixed(5)),
+      };
+      onSuccess(coords);
+      if (statusEl) statusEl.textContent = `GPS pinned (${coords.lat}, ${coords.lng})`;
+    },
+    (err) => {
+      if (statusEl) statusEl.textContent = `Could not get GPS (${err.message}).`;
+    },
+    { enableHighAccuracy: true, timeout: 10000 }
+  );
+}
+
 async function handleMatchSearch(e) {
   e.preventDefault();
 
   const bloodGroup = document.getElementById('match-blood-group').value;
   const city = document.getElementById('match-city').value.trim();
+  const radius = document.getElementById('match-radius') ? document.getElementById('match-radius').value : '25';
+  const includeResting = Boolean(document.getElementById('match-include-resting') && document.getElementById('match-include-resting').checked);
   const tbody = document.getElementById('matches-tbody');
   const summary = document.getElementById('match-results-summary');
   const submitButton = document.getElementById('find-matches-btn');
@@ -1324,7 +1578,9 @@ async function handleMatchSearch(e) {
     return;
   }
 
-  const locationText = city ? ' in ' + city : '';
+  const locationText = matchSearchCoords
+    ? ` within ${radius} km of your GPS`
+    : (city ? ' in ' + city : '');
   tbody.innerHTML = '<tr><td colspan="5" class="text-center text-muted">Searching compatible donor listings…</td></tr>';
   tbody.setAttribute('aria-busy', 'true');
   table.setAttribute('aria-busy', 'true');
@@ -1333,9 +1589,13 @@ async function handleMatchSearch(e) {
   submitButton.textContent = 'Searching…';
 
   let url = '/api/matches?bloodGroup=' + encodeURIComponent(bloodGroup);
-  if (city) {
-    url += '&city=' + encodeURIComponent(city);
+  if (city) url += '&city=' + encodeURIComponent(city);
+  if (matchSearchCoords) {
+    url += '&lat=' + encodeURIComponent(matchSearchCoords.lat) +
+      '&lng=' + encodeURIComponent(matchSearchCoords.lng) +
+      '&radius=' + encodeURIComponent(radius);
   }
+  if (includeResting) url += '&includeResting=true';
 
   try {
     const res = await fetch(url);
@@ -1348,10 +1608,11 @@ async function handleMatchSearch(e) {
       return;
     }
 
+    updateMatchMapMarkers(Array.isArray(data) ? data : [], matchSearchCoords, radius);
+
     if (!Array.isArray(data) || data.length === 0) {
-      const place = city ? ' in ' + escapeHTML(city) : '';
-      summary.textContent = 'No compatible donors found' + (city ? ' in ' + city : '') + '. Try another area or post a request.';
-      tbody.innerHTML = '<tr><td colspan="5" class="text-center text-muted">No available donors compatible with <strong>' + escapeHTML(bloodGroup) + '</strong>' + place + '. Try another area or create a blood request.</td></tr>';
+      summary.textContent = 'No compatible donors found' + locationText + '. Try widening radius, another area, or posting a request.';
+      tbody.innerHTML = '<tr><td colspan="5" class="text-center text-muted">No available donors compatible with <strong>' + escapeHTML(bloodGroup) + '</strong>' + escapeHTML(locationText) + '.</td></tr>';
       return;
     }
 
@@ -1365,17 +1626,25 @@ async function handleMatchSearch(e) {
         email ? '<a class="contact-action contact-action-secondary" href="mailto:' + emailHref + '">Email</a>' : '',
       ].filter(Boolean).join('');
 
+      const distBadge = typeof d.distance_km === 'number'
+        ? '<span class="badge badge-distance">' + escapeHTML(d.distance_km) + ' km</span>'
+        : '';
+
+      const statusBadge = d.cooldown_active
+        ? '<span class="badge badge-resting" title="Next eligible: ' + escapeHTML(d.next_eligible_date || '') + '">Resting · ' + escapeHTML(d.days_until_ready) + 'd left</span>'
+        : '<span class="badge ' + (d.availability ? 'badge-available' : 'badge-unavailable') + '">' +
+            (d.availability ? 'Ready' : 'Unavailable') + '</span>';
+
       return '<tr>' +
         '<td><strong>' + escapeHTML(d.name) + '</strong><span class="match-donor-caption">Volunteer donor</span></td>' +
         '<td><span class="badge badge-blood">' + escapeHTML(d.blood_group) + '</span></td>' +
-        '<td>' + escapeHTML(d.city) + '</td>' +
+        '<td>' + escapeHTML(d.city) + distBadge + '</td>' +
         '<td><div class="match-contact-actions">' + (contactLinks || '<span class="text-muted">Contact details unavailable</span>') + '</div></td>' +
-        '<td><span class="badge ' + (d.availability ? 'badge-available' : 'badge-unavailable') + '">' +
-          (d.availability ? 'Available' : 'Unavailable') + '</span></td>' +
+        '<td>' + statusBadge + '</td>' +
         '</tr>';
     }).join('');
 
-    summary.textContent = data.length + ' compatible donor' + (data.length === 1 ? '' : 's') + ' found' + (city ? ' in ' + city : '') + '.';
+    summary.textContent = data.length + ' compatible donor' + (data.length === 1 ? '' : 's') + ' found' + locationText + '.';
   } catch (err) {
     showFeedback('match-feedback', 'Unable to reach LifeLink right now. Please try again in a moment.', true);
     summary.textContent = 'The search could not be completed. Check your connection and try again.';
@@ -1391,6 +1660,7 @@ async function handleMatchSearch(e) {
 // 6. INITIALIZE EVENT LISTENERS ON PAGE LOAD
 // -------------------------------------------------------------
 document.addEventListener('DOMContentLoaded', () => {
+  initThemeToggle();
   // Main navigation swaps the visible page and records the selected page in the URL hash.
   window.addEventListener('hashchange', updateAppPageFromHash);
   window.addEventListener('storage', (event) => {
@@ -1443,9 +1713,58 @@ document.addEventListener('DOMContentLoaded', () => {
   document.getElementById('donor-directory-blood-group').addEventListener('change', applyDonorDirectoryFilters);
   document.getElementById('refresh-requests-btn').addEventListener('click', loadBloodRequests);
 
+  // Bind Stats refresh & GPS location buttons
+  const refreshStatsBtn = document.getElementById('refresh-stats-btn');
+  if (refreshStatsBtn) refreshStatsBtn.addEventListener('click', loadStats);
+
+  const matchLocBtn = document.getElementById('match-use-location-btn');
+  const matchClearLocBtn = document.getElementById('match-clear-location-btn');
+  if (matchLocBtn) {
+    matchLocBtn.addEventListener('click', () => {
+      captureBrowserLocation((coords) => {
+        matchSearchCoords = coords;
+        if (matchClearLocBtn) matchClearLocBtn.hidden = false;
+        const radius = document.getElementById('match-radius') ? document.getElementById('match-radius').value : '25';
+        updateMatchMapMarkers([], matchSearchCoords, radius);
+      }, 'match-gps-status');
+    });
+  }
+  if (matchClearLocBtn) {
+    matchClearLocBtn.addEventListener('click', () => {
+      matchSearchCoords = null;
+      matchClearLocBtn.hidden = true;
+      const statusEl = document.getElementById('match-gps-status');
+      if (statusEl) statusEl.textContent = 'GPS off (text location search)';
+      updateMatchMapMarkers([], null, 25);
+    });
+  }
+
+  const donorLocBtn = document.getElementById('donor-use-location-btn');
+  if (donorLocBtn) {
+    donorLocBtn.addEventListener('click', () => {
+      captureBrowserLocation((coords) => {
+        donorPinCoords = coords;
+      }, 'donor-gps-status');
+    });
+  }
+
+  const reqLocBtn = document.getElementById('req-use-location-btn');
+  if (reqLocBtn) {
+    reqLocBtn.addEventListener('click', () => {
+      captureBrowserLocation((coords) => {
+        requestPinCoords = coords;
+      }, 'req-gps-status');
+    });
+  }
+
   // Check authentication session and load initial data
   checkAuthAndLoadProfile();
   loadDonors();
   loadBloodRequests();
+  loadStats();
+  window.setTimeout(() => {
+    ensureMatchMap();
+    if (matchMap) matchMap.invalidateSize();
+  }, 100);
 
 });

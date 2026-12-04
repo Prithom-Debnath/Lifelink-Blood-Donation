@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"lifelink/internal/models"
 	"lifelink/internal/repositories"
@@ -25,8 +26,9 @@ func NewMatchHandler(donorRepo repositories.DonorRepository) *MatchHandler {
 	}
 }
 
-// FindMatches handles GET /api/matches?bloodGroup=B+&city=Dhaka&lat=23.81&lng=90.41&radius=25.
+// FindMatches handles GET /api/matches?bloodGroup=B+&city=Dhaka&lat=23.81&lng=90.41&radius=25&includeResting=true.
 // It retrieves available donors whose blood group is compatible with the requested recipient blood group.
+// By default, donors within their 120-day post-donation rest window are filtered out unless includeResting=true.
 // Supports geospatial radius filtering (in kilometers) when coordinates are provided,
 // and falls back gracefully to city-based filtering when coordinates are omitted.
 //
@@ -63,8 +65,10 @@ func (h *MatchHandler) FindMatches(c *gin.Context) {
 		return
 	}
 
-	// Optional location and search radius parameters
+	// Optional location, cooldown, and search radius parameters
 	city := strings.TrimSpace(c.Query("city"))
+	includeResting := strings.EqualFold(strings.TrimSpace(c.Query("includeResting")), "true") ||
+		strings.EqualFold(strings.TrimSpace(c.Query("include_resting")), "true")
 
 	latStr := c.Query("lat")
 	if latStr == "" {
@@ -119,6 +123,7 @@ func (h *MatchHandler) FindMatches(c *gin.Context) {
 		return
 	}
 
+	now := time.Now().UTC()
 	matches := make([]models.Donor, 0)
 	for _, donor := range donors {
 		// Only consider donors who are currently marked as available
@@ -131,32 +136,46 @@ func (h *MatchHandler) FindMatches(c *gin.Context) {
 			continue
 		}
 
+		// Evaluate 120-day post-donation cooldown window
+		cooldownActive, nextEligible, daysRemaining := donor.CooldownStatus(now)
+		if cooldownActive && !includeResting {
+			continue
+		}
+		donorCopy := donor
+		if cooldownActive {
+			donorCopy.CooldownActive = true
+			donorCopy.NextEligibleDate = nextEligible.Format("2006-01-02")
+			donorCopy.DaysUntilReady = daysRemaining
+		}
+
 		if hasCoords {
 			// When search coordinates are provided, filter by distance
-			if donor.Latitude != nil && donor.Longitude != nil {
-				dist := models.HaversineDistanceKm(searchLat, searchLng, *donor.Latitude, *donor.Longitude)
+			if donorCopy.Latitude != nil && donorCopy.Longitude != nil {
+				dist := models.HaversineDistanceKm(searchLat, searchLng, *donorCopy.Latitude, *donorCopy.Longitude)
 				if dist <= radiusKm {
-					donorCopy := donor
 					rounded := math.Round(dist*100) / 100 // round to 2 decimals
 					donorCopy.DistanceKm = &rounded
 					matches = append(matches, donorCopy)
 				}
-			} else if city != "" && strings.Contains(strings.ToLower(strings.TrimSpace(donor.City)), strings.ToLower(city)) {
+			} else if city != "" && strings.Contains(strings.ToLower(strings.TrimSpace(donorCopy.City)), strings.ToLower(city)) {
 				// Donors without coordinates in the same city are included as fallback
-				matches = append(matches, donor)
+				matches = append(matches, donorCopy)
 			}
 		} else {
 			// Fallback: If no coordinates provided, use city filter if present
-			if city != "" && !strings.Contains(strings.ToLower(strings.TrimSpace(donor.City)), strings.ToLower(city)) {
+			if city != "" && !strings.Contains(strings.ToLower(strings.TrimSpace(donorCopy.City)), strings.ToLower(city)) {
 				continue
 			}
-			matches = append(matches, donor)
+			matches = append(matches, donorCopy)
 		}
 	}
 
-	// If coordinates were searched, sort matches by distance (closest first)
-	if hasCoords {
-		sort.SliceStable(matches, func(i, j int) bool {
+	// Sort ready donors before resting donors; when coordinates are present, sort closest first
+	sort.SliceStable(matches, func(i, j int) bool {
+		if matches[i].CooldownActive != matches[j].CooldownActive {
+			return !matches[i].CooldownActive
+		}
+		if hasCoords {
 			if matches[i].DistanceKm == nil {
 				return false
 			}
@@ -164,8 +183,9 @@ func (h *MatchHandler) FindMatches(c *gin.Context) {
 				return true
 			}
 			return *matches[i].DistanceKm < *matches[j].DistanceKm
-		})
-	}
+		}
+		return false
+	})
 
 	for i := range matches {
 		matches[i].OwnerUserID = ""

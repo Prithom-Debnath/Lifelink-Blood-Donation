@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"sort"
@@ -21,6 +22,7 @@ import (
 type BloodRequestHandler struct {
 	repo          repositories.BloodRequestRepository
 	donorRepo     repositories.DonorRepository
+	userRepo      repositories.UserRepository
 	emailNotifier *notifications.EmailNotifier
 }
 
@@ -31,6 +33,12 @@ func NewBloodRequestHandler(repo repositories.BloodRequestRepository, donorRepo 
 		donorRepo:     donorRepo,
 		emailNotifier: emailNotifier,
 	}
+}
+
+// WithUserRepo attaches a UserRepository for resolving volunteer details on donor offers.
+func (h *BloodRequestHandler) WithUserRepo(userRepo repositories.UserRepository) *BloodRequestHandler {
+	h.userRepo = userRepo
+	return h
 }
 
 // CreateBloodRequest handles POST /api/requests to create a new patient blood request.
@@ -61,6 +69,10 @@ func (h *BloodRequestHandler) CreateBloodRequest(c *gin.Context) {
 		return
 	}
 	req.Status = models.StatusOpen
+
+	if req.BagsNeeded == 0 {
+		req.BagsNeeded = 1
+	}
 
 	// Default urgency to "normal" if omitted
 	if strings.TrimSpace(req.Urgency) == "" {
@@ -104,10 +116,14 @@ func (h *BloodRequestHandler) notifyMatchingDonors(parent context.Context, req *
 		return 0
 	}
 
+	now := time.Now().UTC()
 	location := strings.ToLower(strings.TrimSpace(req.City))
 	recipients := make([]string, 0)
 	for _, donor := range donors {
 		if !donor.Availability || !models.IsBloodCompatible(donor.BloodGroup, req.BloodGroup) {
+			continue
+		}
+		if cooldown, _, _ := donor.CooldownStatus(now); cooldown {
 			continue
 		}
 		if !strings.Contains(strings.ToLower(strings.TrimSpace(donor.City)), location) {
@@ -125,6 +141,88 @@ func (h *BloodRequestHandler) notifyMatchingDonors(parent context.Context, req *
 		return 0
 	}
 	return sent
+}
+
+// OfferToDonate handles POST /api/requests/:id/offers so a signed-in volunteer can pledge to donate.
+func (h *BloodRequestHandler) OfferToDonate(c *gin.Context) {
+	ownerValue, exists := c.Get("userID")
+	userID, validUser := ownerValue.(string)
+	if !exists || !validUser || strings.TrimSpace(userID) == "" {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "Sign in before offering to donate"})
+		return
+	}
+	userID = strings.TrimSpace(userID)
+
+	offerRepo, ok := h.repo.(repositories.OfferBloodRequestRepository)
+	if !ok {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "Donor offers are not supported by this storage backend"})
+		return
+	}
+
+	var payload struct {
+		Note string `json:"note"`
+	}
+	if err := c.ShouldBindJSON(&payload); err != nil && !errors.Is(err, io.EOF) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid offer payload: " + err.Error()})
+		return
+	}
+	note := strings.TrimSpace(payload.Note)
+	if len(note) > 200 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Note must be 200 characters or fewer"})
+		return
+	}
+
+	req, err := h.repo.FindByID(c.Request.Context(), c.Param("id"))
+	if err != nil {
+		h.respondToRequestMutationError(c, err)
+		return
+	}
+	if req.Status != models.StatusOpen {
+		c.JSON(http.StatusConflict, gin.H{"error": "Only open blood requests can accept donor offers"})
+		return
+	}
+
+	var offer models.DonorOffer
+	offer.UserID = userID
+	offer.Note = note
+	offer.OfferedAt = time.Now().UTC()
+
+	if h.userRepo != nil {
+		user, findErr := h.userRepo.FindByID(c.Request.Context(), userID)
+		if findErr != nil {
+			c.JSON(http.StatusNotFound, gin.H{"error": "Account details not found"})
+			return
+		}
+		offer.Name = strings.TrimSpace(user.Name)
+		offer.Phone = strings.TrimSpace(user.Phone)
+		offer.BloodGroup = strings.TrimSpace(user.BloodGroup)
+		offer.City = strings.TrimSpace(user.City)
+	}
+
+	if offer.Name == "" || offer.Phone == "" || offer.BloodGroup == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Complete your name, phone number, and blood group in My Account before offering to donate"})
+		return
+	}
+	if !models.IsBloodCompatible(offer.BloodGroup, req.BloodGroup) {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"error": fmt.Sprintf("Your blood group (%s) is not compatible with this %s request", offer.BloodGroup, req.BloodGroup),
+		})
+		return
+	}
+
+	if err := offerRepo.AddOffer(c.Request.Context(), c.Param("id"), offer); err != nil {
+		if errors.Is(err, repositories.ErrDuplicateOffer) {
+			c.JSON(http.StatusConflict, gin.H{"error": "You have already offered to donate for this request"})
+			return
+		}
+		h.respondToRequestMutationError(c, err)
+		return
+	}
+
+	c.JSON(http.StatusCreated, gin.H{
+		"message": "Your offer to donate has been shared with the requester",
+		"offer":   offer,
+	})
 }
 
 // CreateRequest is an alias for CreateBloodRequest.
@@ -273,6 +371,9 @@ func (h *BloodRequestHandler) UpdateBloodRequest(c *gin.Context) {
 		req.Urgency = models.UrgencyNormal
 	} else {
 		req.Urgency = models.NormalizeUrgency(req.Urgency)
+	}
+	if req.BagsNeeded == 0 {
+		req.BagsNeeded = 1
 	}
 	req.Status = ""
 	if err := req.Validate(); err != nil {

@@ -1,0 +1,17 @@
+services:
+  - type: web
+    name: lifelink-250
+    runtime: go
+    plan: free
+    buildCommand: go build -o app ./cmd/server
+    startCommand: ./app
+    healthCheckPath: /api/health
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: MONGO_URI
+        sync: false
+      - key: MONGO_DB_NAME
+        value: lifelink_db
+      - key: JWT_SECRET
+        generateValue: true

@@ -15,12 +15,24 @@ const (
 	StatusFulfilled = "fulfilled"
 )
 
+// DonorOffer records a signed-in volunteer's pledge to donate for a blood request.
+type DonorOffer struct {
+	UserID     string    `bson:"user_id" json:"user_id"`
+	Name       string    `bson:"name" json:"name"`
+	Phone      string    `bson:"phone" json:"phone"`
+	BloodGroup string    `bson:"blood_group" json:"blood_group"`
+	City       string    `bson:"city,omitempty" json:"city,omitempty"`
+	Note       string    `bson:"note,omitempty" json:"note,omitempty"`
+	OfferedAt  time.Time `bson:"offered_at" json:"offered_at"`
+}
+
 // BloodRequest represents an urgent patient request for blood donation stored in MongoDB.
 type BloodRequest struct {
 	ID           bson.ObjectID `bson:"_id,omitempty" json:"id"`
 	OwnerUserID  string        `bson:"owner_user_id,omitempty" json:"owner_user_id,omitempty"`
 	PatientName  string        `bson:"patient_name" json:"patient_name"`
 	BloodGroup   string        `bson:"blood_group" json:"blood_group"`
+	BagsNeeded   int           `bson:"bags_needed,omitempty" json:"bags_needed,omitempty"`
 	Hospital     string        `bson:"hospital" json:"hospital"`
 	City         string        `bson:"city" json:"city"`
 	ContactPhone string        `bson:"contact_phone" json:"contact_phone"`
@@ -28,6 +40,7 @@ type BloodRequest struct {
 	Urgency      string        `bson:"urgency" json:"urgency"`
 	Latitude     *float64      `bson:"latitude,omitempty" json:"latitude,omitempty"`
 	Longitude    *float64      `bson:"longitude,omitempty" json:"longitude,omitempty"`
+	Offers       []DonorOffer  `bson:"offers,omitempty" json:"offers,omitempty"`
 	CreatedAt    time.Time     `bson:"created_at" json:"created_at"`
 	UpdatedAt    time.Time     `bson:"updated_at" json:"updated_at"`
 }
@@ -40,6 +53,7 @@ func (r *BloodRequest) UnmarshalJSON(data []byte) error {
 		PatientNameCamel  string `json:"patientName"`
 		BloodGroupCamel   string `json:"bloodGroup"`
 		ContactPhoneCamel string `json:"contactPhone"`
+		BagsNeededCamel   int    `json:"bagsNeeded"`
 		*Alias
 	}{
 		Alias: (*Alias)(r),
@@ -57,6 +71,9 @@ func (r *BloodRequest) UnmarshalJSON(data []byte) error {
 	}
 	if r.ContactPhone == "" && aux.ContactPhoneCamel != "" {
 		r.ContactPhone = aux.ContactPhoneCamel
+	}
+	if r.BagsNeeded == 0 && aux.BagsNeededCamel != 0 {
+		r.BagsNeeded = aux.BagsNeededCamel
 	}
 
 	return nil
@@ -87,6 +104,9 @@ func (r *BloodRequest) Validate() error {
 	}
 	if strings.TrimSpace(r.Urgency) != "" && !IsValidUrgency(r.Urgency) {
 		return errors.New("invalid urgency: must be one of normal, urgent, critical")
+	}
+	if r.BagsNeeded < 0 || r.BagsNeeded > 10 {
+		return errors.New("bags_needed must be between 1 and 10")
 	}
 	if !IsValidCoordinates(r.Latitude, r.Longitude) {
 		return errors.New("invalid coordinates: latitude must be between -90 and 90, longitude between -180 and 180")

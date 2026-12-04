@@ -24,12 +24,18 @@ var (
 	ErrBloodRequestNotDeletable  = errors.New("blood request cannot be deleted")
 	ErrBloodRequestForbidden     = errors.New("blood request is owned by another account")
 	ErrInvalidBloodRequestStatus = errors.New("invalid blood request status")
+	ErrDuplicateOffer            = errors.New("you have already offered to donate for this request")
 )
 
 type OwnedBloodRequestRepository interface {
 	UpdateOwned(ctx context.Context, id, ownerUserID string, req *models.BloodRequest) error
 	UpdateStatusOwned(ctx context.Context, id, ownerUserID, status string) error
 	DeleteOwned(ctx context.Context, id, ownerUserID string) error
+}
+
+// OfferBloodRequestRepository supports recording volunteer donor pledges on open blood requests.
+type OfferBloodRequestRepository interface {
+	AddOffer(ctx context.Context, id string, offer models.DonorOffer) error
 }
 
 // BloodRequestRepository defines data access methods for patient blood requests.
@@ -71,6 +77,9 @@ func (r *MongoBloodRequestRepository) Create(ctx context.Context, req *models.Bl
 		return ErrInvalidBloodRequestStatus
 	}
 
+	if req.BagsNeeded <= 0 {
+		req.BagsNeeded = 1
+	}
 	if req.Urgency == "" {
 		req.Urgency = models.UrgencyNormal
 	} else {
@@ -128,6 +137,52 @@ func (r *MongoBloodRequestRepository) FindByID(ctx context.Context, id string) (
 	return &req, nil
 }
 
+// AddOffer appends a volunteer donor pledge to an open blood request, preventing duplicate offers by the same user.
+func (r *MongoBloodRequestRepository) AddOffer(ctx context.Context, id string, offer models.DonorOffer) error {
+	objID, err := bson.ObjectIDFromHex(id)
+	if err != nil {
+		return ErrInvalidBloodRequestID
+	}
+
+	if offer.OfferedAt.IsZero() {
+		offer.OfferedAt = time.Now().UTC()
+	}
+
+	filter := bson.M{
+		"_id":            objID,
+		"status":         models.StatusOpen,
+		"offers.user_id": bson.M{"$ne": offer.UserID},
+	}
+	result, err := r.collection.UpdateOne(ctx, filter, bson.M{
+		"$push": bson.M{"offers": offer},
+		"$set":  bson.M{"updated_at": offer.OfferedAt},
+	})
+	if err != nil {
+		return fmt.Errorf("failed to record donor offer: %w", err)
+	}
+	if result.MatchedCount > 0 {
+		return nil
+	}
+
+	var req models.BloodRequest
+	err = r.collection.FindOne(ctx, bson.M{"_id": objID}).Decode(&req)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return ErrBloodRequestNotFound
+	}
+	if err != nil {
+		return fmt.Errorf("failed to inspect blood request for offer: %w", err)
+	}
+	if req.Status != models.StatusOpen {
+		return ErrBloodRequestNotOpen
+	}
+	for _, existing := range req.Offers {
+		if existing.UserID == offer.UserID {
+			return ErrDuplicateOffer
+		}
+	}
+	return ErrBloodRequestNotFound
+}
+
 // Update edits the details of an open request without changing its status or creation time.
 func (r *MongoBloodRequestRepository) Update(ctx context.Context, id string, req *models.BloodRequest) error {
 	return r.update(ctx, id, "", req)
@@ -153,6 +208,7 @@ func (r *MongoBloodRequestRepository) update(ctx context.Context, id, ownerUserI
 		bson.M{"$set": bson.M{
 			"patient_name":  req.PatientName,
 			"blood_group":   req.BloodGroup,
+			"bags_needed":   req.BagsNeeded,
 			"urgency":       req.Urgency,
 			"hospital":      req.Hospital,
 			"city":          req.City,
