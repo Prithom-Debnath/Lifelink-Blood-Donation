@@ -332,6 +332,8 @@ function renderProfile(user) {
   }
   document.getElementById('profile-email').textContent = user.email || '—';
   document.getElementById('profile-id').textContent = user.id || '—';
+  const accountNameInput = document.getElementById('account-name');
+  if (accountNameInput) accountNameInput.value = user.name || '';
   document.getElementById('account-blood-group').value = user.blood_group || '';
   document.getElementById('account-phone').value = user.phone || '';
   document.getElementById('account-city').value = user.city || '';
@@ -360,7 +362,7 @@ function renderProfile(user) {
       avatar.alt = '';
       statusEl.appendChild(avatar);
     }
-    statusEl.appendChild(document.createTextNode('Signed in as '));
+    statusEl.appendChild(document.createTextNode('Signed in as\u00A0\u00A0'));
     const name = document.createElement('strong');
     name.textContent = user.name || 'User';
     statusEl.appendChild(name);
@@ -552,7 +554,13 @@ async function handleAccountDetailsSubmit(e) {
     return;
   }
 
+  const editedName = document.getElementById('account-name') ? document.getElementById('account-name').value.trim() : '';
+  if (!editedName) {
+    showFeedback('account-details-feedback', 'Full name cannot be empty.', true);
+    return;
+  }
   await saveAccountProfile({
+    name: editedName,
     phone: document.getElementById('account-phone').value.trim(),
     blood_group: document.getElementById('account-blood-group').value,
     city: document.getElementById('account-city').value.trim(),
@@ -627,6 +635,63 @@ function handleLogout() {
   setLoggedOutState();
   navigateToAppRoute('sign-in');
   showFeedback('login-feedback', 'You have been logged out cleanly.', false);
+}
+
+function toggleDeleteAccountPanel(show) {
+  const panel = document.getElementById('delete-account-panel');
+  const pwdInput = document.getElementById('delete-account-password');
+  if (!panel) return;
+  panel.hidden = !show;
+  if (!show && pwdInput) {
+    pwdInput.value = '';
+  } else if (show && pwdInput) {
+    pwdInput.focus();
+  }
+}
+
+async function handleDeleteAccountSubmit(e) {
+  e.preventDefault();
+  if (!currentUser || !getToken()) {
+    showFeedback('delete-account-feedback', 'Please sign in first.', true);
+    return;
+  }
+  const pwdInput = document.getElementById('delete-account-password');
+  const password = pwdInput ? pwdInput.value : '';
+  if (!password) {
+    showFeedback('delete-account-feedback', 'Please enter your password first.', true);
+    return;
+  }
+  const confirmed = window.confirm(
+    'Are you sure you want to delete your account permanently? All donor profiles, blood requests, and offers created by this account will be permanently removed.'
+  );
+  if (!confirmed) return;
+
+  const confirmBtn = document.getElementById('confirm-delete-account-btn');
+  if (confirmBtn) confirmBtn.disabled = true;
+  try {
+    const res = await fetch('/api/auth/me', {
+      method: 'DELETE',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': 'Bearer ' + getToken(),
+      },
+      body: JSON.stringify({ password }),
+    });
+    const data = await readAPIResponse(res, 'Could not delete your account.');
+    if (!res.ok) {
+      showFeedback('delete-account-feedback', data.error || 'Could not delete your account.', true);
+      return;
+    }
+    toggleDeleteAccountPanel(false);
+    setLoggedOutState();
+    loadStats();
+    navigateToAppRoute('sign-in');
+    showFeedback('login-feedback', data.message || 'Your account and all associated data have been permanently deleted.', false);
+  } catch (err) {
+    showFeedback('delete-account-feedback', err.message || 'Could not delete your account.', true);
+  } finally {
+    if (confirmBtn) confirmBtn.disabled = false;
+  }
 }
 
 function handleHeaderAuthClick() {

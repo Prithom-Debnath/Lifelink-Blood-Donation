@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>LifeLink — Find and Offer Blood Donors</title>
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="">
-  <link rel="stylesheet" href="/static/style.css?v=lifelink-upgrades-20261205b">
+  <link rel="stylesheet" href="/static/style.css?v=lifelink-upgrades-20261205d">
 </head>
 <body>
   <header class="app-header">
@@ -236,6 +236,10 @@
             <p class="section-desc">These saved details are used if you submit yourself as a donor.</p>
             <div class="form-row">
               <div class="form-group">
+                <label for="account-name">Full Name *</label>
+                <input type="text" id="account-name" required autocomplete="name">
+              </div>
+              <div class="form-group">
                 <label for="account-blood-group">Blood Group *</label>
                 <select id="account-blood-group" required>
                   <option value="">-- Select Blood Group --</option>
@@ -261,7 +265,23 @@
           </form>
           <div class="profile-footer">
             <button type="button" class="btn btn-secondary" id="logout-btn">Log Out</button>
+            <button type="button" class="btn btn-danger" id="delete-account-btn">Delete Account</button>
           </div>
+          <form id="delete-account-panel" class="danger-zone-panel" hidden>
+            <h4>Delete Account Permanently</h4>
+            <p class="section-desc">Enter your password to permanently delete your account and remove all donor profiles, blood requests, and offers you created.</p>
+            <div class="form-row">
+              <div class="form-group">
+                <label for="delete-account-password">Confirm Password *</label>
+                <input type="password" id="delete-account-password" placeholder="Enter your current password" required autocomplete="current-password">
+              </div>
+              <div class="form-group form-actions">
+                <button type="submit" class="btn btn-danger" id="confirm-delete-account-btn">Delete Permanently</button>
+                <button type="button" class="btn btn-secondary" id="cancel-delete-account-btn">Cancel</button>
+              </div>
+            </div>
+            <div id="delete-account-feedback" class="feedback-msg"></div>
+          </form>
         </div>
         <section class="my-donor-section" id="my-donor-section" hidden>
           <div class="section-header-row">
@@ -665,6 +685,6 @@
   </footer>
 
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
-  <script src="/static/app.js?v=lifelink-upgrades-20261205b"></script>
+  <script src="/static/app.js?v=lifelink-upgrades-20261205d"></script>
 </body>
 </html>

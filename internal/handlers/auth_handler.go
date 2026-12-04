@@ -15,9 +15,11 @@ import (
 
 // AuthHandler provides HTTP handlers for user authentication and profile management.
 type AuthHandler struct {
-	userRepo  repositories.UserRepository
-	cfg       *config.Config
-	tokenLife time.Duration
+	userRepo    repositories.UserRepository
+	donorRepo   repositories.DonorRepository
+	requestRepo repositories.BloodRequestRepository
+	cfg         *config.Config
+	tokenLife   time.Duration
 }
 
 // NewAuthHandler creates a new AuthHandler with the provided repository and configuration.
@@ -216,4 +218,86 @@ func (h *AuthHandler) GetMe(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, user)
+}
+
+// WithCleanupRepos attaches donor and blood request repositories for cascading account deletion.
+func (h *AuthHandler) WithCleanupRepos(donorRepo repositories.DonorRepository, requestRepo repositories.BloodRequestRepository) *AuthHandler {
+	h.donorRepo = donorRepo
+	h.requestRepo = requestRepo
+	return h
+}
+
+// DeleteMe handles DELETE /api/auth/me after verifying the user's password.
+// It permanently removes the account along with all donor profiles, blood requests, and donor offers created by it.
+func (h *AuthHandler) DeleteMe(c *gin.Context) {
+	userIDVal, exists := c.Get("userID")
+	userID, ok := userIDVal.(string)
+	if !exists || !ok || userID == "" {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "User authentication context missing"})
+		return
+	}
+
+	var payload struct {
+		Password string `json:"password"`
+	}
+	if err := c.ShouldBindJSON(&payload); err != nil || payload.Password == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Enter your account password to confirm deletion"})
+		return
+	}
+
+	user, err := h.userRepo.FindByID(c.Request.Context(), userID)
+	if err != nil {
+		if errors.Is(err, repositories.ErrUserNotFound) || errors.Is(err, repositories.ErrInvalidUserID) {
+			c.JSON(http.StatusNotFound, gin.H{"error": "User account not found"})
+			return
+		}
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to verify account"})
+		return
+	}
+
+	if !models.CheckPasswordHash(payload.Password, user.Password) {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "Incorrect password. Account was not deleted."})
+		return
+	}
+
+	deletableRepo, ok := h.userRepo.(repositories.DeletableUserRepository)
+	if !ok {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "Account deletion is unavailable"})
+		return
+	}
+
+	if h.donorRepo != nil {
+		if cleaner, ok := h.donorRepo.(repositories.OwnerCleanupDonorRepository); ok {
+			if err := cleaner.DeleteAllByOwner(c.Request.Context(), userID); err != nil {
+				c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to remove donor profiles for this account"})
+				return
+			}
+		}
+	}
+
+	if h.requestRepo != nil {
+		if cleaner, ok := h.requestRepo.(repositories.OwnerCleanupBloodRequestRepository); ok {
+			if err := cleaner.DeleteAllByOwner(c.Request.Context(), userID); err != nil {
+				c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to remove blood requests for this account"})
+				return
+			}
+			if err := cleaner.RemoveOffersByUser(c.Request.Context(), userID); err != nil {
+				c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to remove donor offers for this account"})
+				return
+			}
+		}
+	}
+
+	if err := deletableRepo.DeleteByID(c.Request.Context(), userID); err != nil {
+		if errors.Is(err, repositories.ErrUserNotFound) {
+			c.JSON(http.StatusNotFound, gin.H{"error": "User account not found"})
+			return
+		}
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to delete user account"})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"message": "Your account and all associated donor profiles, blood requests, and offers have been permanently deleted.",
+	})
 }

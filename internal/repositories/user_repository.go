@@ -25,6 +25,11 @@ var (
 )
 
 // UserRepository defines the data access contract for user accounts.
+// DeletableUserRepository supports permanently removing a user account.
+type DeletableUserRepository interface {
+	DeleteByID(ctx context.Context, id string) error
+}
+
 type UserRepository interface {
 	Create(ctx context.Context, user *models.User) error
 	FindByEmail(ctx context.Context, email string) (*models.User, error)
@@ -111,6 +116,9 @@ func (r *MongoUserRepository) UpdateAccountDetails(ctx context.Context, id strin
 		return ErrInvalidUserID
 	}
 	fields := bson.M{"updated_at": time.Now().UTC()}
+	if name := strings.TrimSpace(details.Name); name != "" {
+		fields["name"] = name
+	}
 	if phone := strings.TrimSpace(details.Phone); phone != "" {
 		fields["phone"] = phone
 	}
@@ -150,4 +158,20 @@ func (r *MongoUserRepository) FindByID(ctx context.Context, id string) (*models.
 	}
 
 	return &user, nil
+}
+
+// DeleteByID permanently removes a user document by its hex ObjectID.
+func (r *MongoUserRepository) DeleteByID(ctx context.Context, id string) error {
+	objID, err := bson.ObjectIDFromHex(id)
+	if err != nil {
+		return ErrInvalidUserID
+	}
+	result, err := r.collection.DeleteOne(ctx, bson.M{"_id": objID})
+	if err != nil {
+		return fmt.Errorf("failed to delete user account: %w", err)
+	}
+	if result.DeletedCount == 0 {
+		return ErrUserNotFound
+	}
+	return nil
 }

@@ -57,6 +57,7 @@ type RegisterRequest struct {
 
 // UpdateAccountDetailsRequest contains editable contact and donor details for an existing account.
 type UpdateAccountDetailsRequest struct {
+	Name         string `json:"name"`
 	Phone        string `json:"phone"`
 	BloodGroup   string `json:"blood_group"`
 	City         string `json:"city"`
@@ -64,10 +65,11 @@ type UpdateAccountDetailsRequest struct {
 }
 
 func (r *UpdateAccountDetailsRequest) Validate() error {
+	hasName := strings.TrimSpace(r.Name) != ""
 	hasContactDetails := strings.TrimSpace(r.Phone) != "" ||
 		strings.TrimSpace(r.BloodGroup) != "" || strings.TrimSpace(r.City) != ""
 	if !hasContactDetails {
-		if r.ProfileImage == "" {
+		if !hasName && r.ProfileImage == "" {
 			return errors.New("provide account details or a profile picture")
 		}
 		return ValidateProfileImage(r.ProfileImage)

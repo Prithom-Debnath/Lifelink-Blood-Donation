@@ -2570,3 +2570,22 @@ body[data-theme="dark"] .btn-outline:hover,
 body[data-theme="dark"] .btn-secondary:hover {
   background: #334155;
 }
+
+.profile-footer {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  align-items: center;
+}
+.danger-zone-panel {
+  margin-top: 1rem;
+  padding: 1rem;
+  border: 1px solid #fecaca;
+  background: #fef2f2;
+  border-radius: 10px;
+}
+body[data-theme="dark"] .danger-zone-panel {
+  background: #2a1215;
+  border-color: #7f1d1d;
+  color: #fecaca;
+}

@@ -39,6 +39,12 @@ type OfferBloodRequestRepository interface {
 }
 
 // BloodRequestRepository defines data access methods for patient blood requests.
+// OwnerCleanupBloodRequestRepository cleans up requests and offers belonging to a deleted account.
+type OwnerCleanupBloodRequestRepository interface {
+	DeleteAllByOwner(ctx context.Context, ownerUserID string) error
+	RemoveOffersByUser(ctx context.Context, userID string) error
+}
+
 type BloodRequestRepository interface {
 	Create(ctx context.Context, req *models.BloodRequest) error
 	List(ctx context.Context) ([]models.BloodRequest, error)
@@ -309,4 +315,32 @@ func (r *MongoBloodRequestRepository) ensureOwnedRequestIsOpen(ctx context.Conte
 		return ErrBloodRequestForbidden
 	}
 	return ErrBloodRequestNotOpen
+}
+
+// DeleteAllByOwner permanently deletes every blood request submitted by the given user ID.
+func (r *MongoBloodRequestRepository) DeleteAllByOwner(ctx context.Context, ownerUserID string) error {
+	if ownerUserID == "" {
+		return nil
+	}
+	_, err := r.collection.DeleteMany(ctx, bson.M{"owner_user_id": ownerUserID})
+	if err != nil {
+		return fmt.Errorf("failed to delete blood requests for user: %w", err)
+	}
+	return nil
+}
+
+// RemoveOffersByUser removes any donor pledges submitted by the given user ID from remaining blood requests.
+func (r *MongoBloodRequestRepository) RemoveOffersByUser(ctx context.Context, userID string) error {
+	if userID == "" {
+		return nil
+	}
+	_, err := r.collection.UpdateMany(
+		ctx,
+		bson.M{"offers.user_id": userID},
+		bson.M{"$pull": bson.M{"offers": bson.M{"user_id": userID}}},
+	)
+	if err != nil {
+		return fmt.Errorf("failed to remove donor offers for user: %w", err)
+	}
+	return nil
 }

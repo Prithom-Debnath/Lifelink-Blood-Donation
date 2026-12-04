@@ -38,6 +38,11 @@ type LegacyDonorClaimer interface {
 }
 
 // DonorRepository defines data access methods for donor records.
+// OwnerCleanupDonorRepository removes all donor records owned by a deleted user account.
+type OwnerCleanupDonorRepository interface {
+	DeleteAllByOwner(ctx context.Context, ownerUserID string) error
+}
+
 type DonorRepository interface {
 	Create(ctx context.Context, donor *models.Donor) error
 	List(ctx context.Context) ([]models.Donor, error)
@@ -303,5 +308,18 @@ func (r *MongoDonorRepository) delete(ctx context.Context, id, ownerUserID strin
 		return ErrNotFound
 	}
 
+	return nil
+}
+
+// DeleteAllByOwner permanently deletes every donor profile owned by the given user ID.
+func (r *MongoDonorRepository) DeleteAllByOwner(ctx context.Context, ownerUserID string) error {
+	ownerUserID = strings.TrimSpace(ownerUserID)
+	if ownerUserID == "" {
+		return nil
+	}
+	_, err := r.collection.DeleteMany(ctx, bson.M{"owner_user_id": ownerUserID})
+	if err != nil {
+		return fmt.Errorf("failed to delete donor records for user: %w", err)
+	}
 	return nil
 }

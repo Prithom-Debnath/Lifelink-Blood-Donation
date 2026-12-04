@@ -54,13 +54,14 @@ func SetupRouter(
 
 		// Register user authentication and profile endpoints if a repository is provided
 		if userRepo != nil {
-			authHandler := handlers.NewAuthHandler(userRepo, cfg)
+			authHandler := handlers.NewAuthHandler(userRepo, cfg).WithCleanupRepos(donorRepo, requestRepo)
 			auth := api.Group("/auth")
 			{
 				auth.POST("/register", authHandler.Register)
 				auth.POST("/login", authHandler.Login)
 				auth.GET("/me", middleware.AuthMiddleware(cfg.JWTSecret), authHandler.GetMe)
 				auth.PUT("/me", middleware.AuthMiddleware(cfg.JWTSecret), authHandler.UpdateMe)
+				auth.DELETE("/me", middleware.AuthMiddleware(cfg.JWTSecret), authHandler.DeleteMe)
 			}
 		}
 
